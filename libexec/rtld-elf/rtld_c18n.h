@@ -86,15 +86,7 @@ struct stk_table_metadata {
 };
 
 struct stk_table {
-	/*
-	 * This field contains the stack resolver when the table is installed in
-	 * a thread. When the thread exits and the table awaits to be garbage-
-	 * collected, this field points to the next element of a linked list.
-	 */
-	union {
-		void (*resolver)(void);
-		SLIST_ENTRY(stk_table) next;
-	};
+	void (*resolver)(void);
 	/*
 	 * This field points to a structure containing metadata about the table.
 	 * The metadata is not stored in-line so that the frequently-accessed
@@ -161,8 +153,8 @@ struct trusted_frame {
 	ptraddr_t landing;
 };
 
-struct tcb *c18n_allocate_tcb(struct tcb *);
-void c18n_free_tcb(void);
+struct tcb_wrapper *c18n_allocate_tcb(struct tcb *);
+struct tcb *c18n_free_tcb(struct tcb_wrapper *);
 
 /*
  * Stack unwinding
