@@ -155,8 +155,8 @@ struct trusted_frame {
 	ptraddr_t landing;
 };
 
-struct tcb *c18n_allocate_tcb(struct tcb *);
-void c18n_free_tcb(void);
+struct tcb_wrapper *c18n_allocate_tcb(struct tcb *);
+struct tcb *c18n_free_tcb(struct tcb_wrapper *);
 
 /*
  * Stack unwinding
