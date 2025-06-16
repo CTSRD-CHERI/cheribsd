@@ -638,8 +638,6 @@ tramp_should_include(const Plt_Entry *plt, compart_id_t caller,
  */
 void create_untrusted_stk(void);
 
-static _Atomic(struct stk_table *) dead_stk_tables;
-
 /*
  * A fake tcb that is passed to libthr during thread creation and destruction.
  */
@@ -649,39 +647,12 @@ struct tcb_wrapper {
 	struct stk_table *table;
 };
 
-static void
-push_stk_table(_Atomic(struct stk_table *) *head, struct stk_table *table)
-{
-	struct stk_table **link = &SLIST_NEXT(table, next);
-
-	*link = atomic_load_explicit(head, memory_order_relaxed);
-
-	while (!atomic_compare_exchange_weak_explicit(head, link, table,
-	    /*
-	     * Use release ordering to ensure that table construction happens
-	     * before the push.
-	     */
-	    memory_order_release, memory_order_release));
-}
-
-static struct stk_table *
-pop_stk_table(_Atomic(struct stk_table *) *head)
-{
-	struct stk_table *table, *next;
-
-	table = atomic_load_explicit(head, memory_order_relaxed);
-
-	do {
-		next = SLIST_NEXT(table, next);
-	} while (!atomic_compare_exchange_weak_explicit(head, &table, next,
-	    /*
-	     * Use acquire ordering to ensure that the pop happens after table
-	     * construction.
-	     */
-	    memory_order_acquire, memory_order_acquire));
-
-	return (table);
-}
+/*
+ * The initial thread has no TCB wrapper and libthr skips it during garbage
+ * collection. If it exits while other threads are running, leave its stack
+ * table here for the next c18n_free_tcb() to free under the bind lock.
+ */
+static _Atomic(struct stk_table *) dead_init_stk_table;
 
 static struct stk_table *
 expand_stk_table(struct stk_table *old, size_t capacity)
@@ -737,7 +708,7 @@ expand_stk_table(struct stk_table *old, size_t capacity)
 	return (table);
 }
 
-struct tcb *
+struct tcb_wrapper *
 c18n_allocate_tcb(struct tcb *tcb)
 {
 	struct stk_table *table;
@@ -745,26 +716,46 @@ c18n_allocate_tcb(struct tcb *tcb)
 
 	table = expand_stk_table(NULL, comparts.size);
 
-	wrap = c18n_malloc(sizeof(*wrap));
+	wrap = table->meta->wrap = c18n_malloc(sizeof(*wrap));
 	*wrap = (struct tcb_wrapper) {
 		.header = *tcb,
 		.tcb = cheri_seal(tcb, sealer_tcb),
 		.table = cheri_seal(table, sealer_tcb)
 	};
 
-	return (&wrap->header);
+	return (wrap);
 }
 
-void
-c18n_free_tcb(void)
+static void
+free_stk_table(struct stk_table *table)
 {
-	struct stk_table *table;
-
-	table = pop_stk_table(&dead_stk_tables);
-
-	c18n_free(table->meta->wrap);
 	c18n_free(table->meta);
 	c18n_free(table);
+}
+
+struct tcb *
+c18n_free_tcb(struct tcb_wrapper *wrap)
+{
+	struct stk_table *table;
+	struct tcb *tcb;
+
+	table = atomic_exchange_explicit(&dead_init_stk_table, NULL,
+	    memory_order_acquire);
+	if (table != NULL)
+		free_stk_table(table);
+
+	/*
+	 * libthr garbage-collects the wrapper after the thread exits. If thread
+	 * creation itself failed, the wrapper still holds the original unused
+	 * table.
+	 */
+	table = cheri_unseal(wrap->table, sealer_tcb);
+	free_stk_table(table);
+
+	tcb = cheri_unseal(wrap->tcb, sealer_tcb);
+	c18n_free(wrap);
+
+	return (tcb);
 }
 
 static void *
@@ -806,16 +797,11 @@ pop_dummy_rtld_trusted_frame(struct trusted_frame *tf)
 }
 
 static void
-init_stk_table(struct stk_table *table, struct tcb_wrapper *wrap)
+init_stk_table(struct stk_table *table)
 {
 	char *sp;
 	size_t size;
 	struct trusted_frame *tf;
-
-	/*
-	 * Save the fake tcb in the stack lookup table.
-	 */
-	table->meta->wrap = wrap;
 
 	/*
 	 * Create a trusted stack.
@@ -1856,7 +1842,7 @@ c18n_init2(Obj_Entry *obj_rtld)
 	 * All libraries have been loaded. Create and initialise a stack lookup
 	 * table with the same size as the number of compartments.
 	 */
-	init_stk_table(expand_stk_table(NULL, comparts.size), NULL);
+	init_stk_table(expand_stk_table(NULL, comparts.size));
 
 	/*
 	 * Create a trampoline table with 2^9 = 512 entries.
@@ -1969,7 +1955,7 @@ _rtld_thread_start(struct pthread *curthread)
 		_tcb_set(tcb);
 
 		table = cheri_unseal(wrap->table, sealer_tcb);
-		init_stk_table(table, wrap);
+		init_stk_table(table);
 	}
 
 	thr_thread_start(curthread);
@@ -2054,10 +2040,16 @@ _rtld_thr_exit(long *state)
 	}
 	*data = (struct stk_table_stk_info) {};
 
-	/*
-	 * Push the stack lookup table for garbage collection.
-	 */
-	push_stk_table(&dead_stk_tables, table);
+	if (table->meta->wrap != NULL)
+		/*
+		 * Attach stack lookup table for garbage collection by libthr.
+		 */
+		table->meta->wrap->table = cheri_seal(table, sealer_tcb);
+	else {
+		table = atomic_exchange_explicit(&dead_init_stk_table, table,
+		    memory_order_release);
+		rtld_require(table == NULL, "c18n: Unexpected initial table");
+	}
 
 out:
 	__sys_thr_exit(state);

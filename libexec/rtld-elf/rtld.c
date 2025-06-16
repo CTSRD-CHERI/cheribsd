@@ -7294,7 +7294,7 @@ _rtld_free_tls(void *tcb, size_t tcbsize, size_t tcbalign)
 	wlock_acquire(rtld_bind_lock, &lockstate);
 #ifdef CHERI_LIB_C18N
 	if (C18N_ENABLED)
-		c18n_free_tcb();
+		tcb = c18n_free_tcb(tcb);
 #endif
 	free_tls(tcb, tcbsize, tcbalign);
 	lock_release(rtld_bind_lock, &lockstate);
