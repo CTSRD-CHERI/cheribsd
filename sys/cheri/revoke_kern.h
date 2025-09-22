@@ -163,6 +163,13 @@ extern int security_cheri_runtime_revocation_async;
 
 struct vmspace;
 void cheri_revoke_vmspace_fork(struct vmspace *dst, struct vmspace *src);
+
+#ifdef CHERI_CAPREVOKE_KERNEL
+void kmem_cheri_revoke_init(void);
+
+/* MD interface */
+void pmap_krevoke_bootstrap(void);
+#endif
 #endif
 
 #endif /* !__SYS_CHERI_REVOKE_KERN_H__ */
