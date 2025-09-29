@@ -4641,6 +4641,46 @@ uma_zfree_arg(uma_zone_t zone, void *item, void *udata)
 			goto zfree_item;
 	}
 
+#ifdef CHERI_CAPREVOKE_KERNEL
+	/*
+	 * Currently we bypass cache logic for KREVOKE zones.
+	 * this is sub-optimal and I'd like to use the revokebucket.
+	 * XXX-AM: The item_dtor should only be called after revocation.
+	 * Currently, it is called in the wrong order.
+	 *
+	 * XXX-AM: When the zone enables revocation, attempt to free the item to
+	 * the per-CPU quarantine bucket. In order to reuse items as fast
+	 * as possible, attempt to drain the quarantine bucket into the
+	 * freebucket.
+	 */
+	if ((uz_flags & UMA_ZONE_KREVOKE) != 0) {
+		uma_slab_t slab;
+		if (__predict_true((zone->uz_flags & UMA_ZFLAG_VTOSLAB) != 0)) {
+			slab = vtoslab((vm_offset_t)item);
+			item = cheri_address_set(slab, (vm_offset_t)item);
+		} else {
+			KASSERT((zone->uz_flags & UMA_ZFLAG_HASH) != 0,
+			    ("KREVOKE zone requires either UMA_ZFLAG_VTOSLAB or "
+				"UMA_ZFLAG_HASH"));
+			// XXX having to lock the keg on this path is quite bad.
+			// I'm not entirely sure we need to do that for the hash
+			// lookup though.
+			struct mtx *lock;
+			uma_keg_t keg = zone->uz_keg;
+			lock = KEG_LOCK(keg, 0);
+			slab = hash_sfind(&keg->uk_hash,
+			    rounddown2((uint8_t *)item, UMA_SLAB_SIZE));
+			mtx_unlock(lock);
+			item = cheri_address_set(slab_tohashslab(slab)->uhs_data,
+			    (vm_offset_t)item);
+		}
+		// PCPU zones span multiple pages and the item is narrowed later
+		if ((zone->uz_flags & UMA_ZONE_PCPU) == 0)
+			item = cheri_bounds_set_exact(item, zone->uz_size);
+		goto zfree_item;
+	}
+#endif
+
 	/*
 	 * If possible, free to the per-CPU cache.  There are two
 	 * requirements for safe access to the per-CPU cache: (1) the thread
@@ -5007,6 +5047,19 @@ zone_free_item(uma_zone_t zone, void *item, void *udata, enum zfreeskip skip)
 	 */
 	if ((zone->uz_flags & UMA_ZONE_SMR) != 0 && skip == SKIP_NONE)
 		smr_synchronize(zone->uz_smr);
+
+#ifdef CHERI_CAPREVOKE_KERNEL
+	/*
+	 * If a free is sent directly to a KREVOKE zone, we
+	 * have to trigger revocation immediately, because the
+	 * item can instantly be reallocated.
+	 * XXX-AM: This is similar to SMR zones, but the revocation pass
+	 * is probably more costly.
+	 */
+	if ((zone->uz_flags & UMA_ZONE_KREVOKE) != 0) {
+		kmem_quarantine(item, zone->uz_size);
+	}
+#endif
 
 	item_dtor(zone, item, zone->uz_size, udata, skip);
 
