@@ -1922,7 +1922,9 @@ startup_alloc(uma_zone_t zone, vm_size_t bytes, int domain, uint8_t *pflag,
 	/* Allocate KVA and indirectly advance bootmem. */
 	mem = (void *)pmap_map(&bootmem, m->phys_addr,
 	    m->phys_addr + (pages * PAGE_SIZE), VM_PROT_READ | VM_PROT_WRITE);
-	return (cheri_kern_bounds_set_exact(mem, bytes));
+	mem = cheri_kern_bounds_set_exact(mem, bytes);
+	mem = cheri_kern_perms_and(mem, ~CHERI_PERM_SW_KMEM);
+	return (mem);
 }
 
 static void
@@ -2090,7 +2092,9 @@ noobj_alloc(uma_zone_t zone, vm_size_t bytes, int domain, uint8_t *flags,
 #ifdef __CHERI_PURE_CAPABILITY__
 	KASSERT(cheri_tag_get(retkva), ("Expected valid capability"));
 #endif
-	return (cheri_kern_bounds_set_exact((void *)retkva, bytes));
+	retkva = cheri_kern_bounds_set_exact(retkva, bytes);
+	retkva = cheri_kern_perms_and(retkva, ~CHERI_PERM_SW_KMEM);
+	return ((void *)retkva);
 }
 
 /*
@@ -4156,6 +4160,7 @@ slab_alloc_item(uma_keg_t keg, uma_slab_t slab)
 	if ((keg->uk_flags & UMA_ZONE_PCPU) == 0)
 		item = cheri_bounds_set_exact(item, keg->uk_size);
 #endif
+	item = cheri_kern_perms_and(item, ~CHERI_PERM_SW_KMEM);
 
 	return (item);
 }
@@ -4648,6 +4653,12 @@ uma_zfree_arg(uma_zone_t zone, void *item, void *udata)
 	 * XXX-AM: The item_dtor should only be called after revocation.
 	 * Currently, it is called in the wrong order.
 	 *
+	 * We need to re-derive the item pointer from the slab, because
+	 * we need to recover the PERM_SW_VMEM permission bit to ensure
+	 * that our item capability survives revocation.
+	 * XXX-AM: It might be useful to have non-revocable pages that we use
+	 * for buckets, so that we don't have to vtoslab in the fast-path.
+	 *
 	 * XXX-AM: When the zone enables revocation, attempt to free the item to
 	 * the per-CPU quarantine bucket. In order to reuse items as fast
 	 * as possible, attempt to drain the quarantine bucket into the
@@ -5038,6 +5049,9 @@ zone_free_item(uma_zone_t zone, void *item, void *udata, enum zfreeskip skip)
 		panic("Expect valid capability");
 	if (__predict_false(cheri_is_sealed(item)))
 		panic("Expect unsealed capability");
+	if (__predict_false((zone->uz_flags & UMA_ZONE_KREVOKE) != 0 &&
+		(cheri_getperm(item) & CHERI_PERM_SW_KMEM) == 0))
+		panic("Missing CHERI_PERM_SW_KMEM");
 #endif
 	/*
 	 * If a free is sent directly to an SMR zone we have to
