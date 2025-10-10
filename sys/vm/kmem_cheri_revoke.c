@@ -30,7 +30,13 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/kthread.h>
+#include <sys/ktr.h>
 #include <sys/mutex.h>
+#include <sys/proc.h>
+#include <sys/smp.h>
+#include <machine/smp.h>
+#include <sys/unistd.h>
 
 #include <vm/vm.h>
 #include <vm/vm_param.h>
@@ -57,6 +63,19 @@ _Static_assert((CHERI_REVOKE_KSHADOW_MAX - CHERI_REVOKE_KSHADOW_MIN) ==
  * XXX I think only the epochs are used here, we should simplify this.
  */
 struct cheri_revoke_info kernel_revoke_info_store;
+
+/*
+ * Synchronise CPUs reaching the trapframe revocation barrier.
+ * This is incremented by each CPU reaching the barrier and will
+ * release all CPUs when it is reset back to zero.
+ */
+#ifdef SMP
+volatile int kmem_revoke_barrier;
+volatile int kmem_revoke_release;
+#endif
+
+static struct mtx krevoke_mtx;
+MTX_SYSINIT(krevoke_mtx, &krevoke_mtx, "kmem async revoker", MTX_DEF);
 
 static vm_offset_t
 kmem_shadow_granule_offset(ptraddr_t addr)
@@ -120,6 +139,141 @@ kmem_shadow_last_word_mask(ptraddr_t addr, size_t size)
 	mask = (1ULL << msb_offset) - 1;
 
 	return (htole64(mask));
+}
+
+static void
+kmem_revoke_td_frame(struct thread *td)
+{
+	struct proc *p = td->td_proc;
+	struct vm_cheri_revoke_cookie vmcrc;
+
+	/* We should take locks here, but all CPUs are spinning... */
+
+	vmcrc.map = kernel_map;
+	vmcrc.crshadow = kernel_map->vm_cheri_async_revoke_shadow;
+
+	/* Revoke all kprocs and threads parked in the kernel */
+	if ((p->p_flag & P_KPROC) != 0 || !TRAPF_USERMODE(td->td_frame))
+		cheri_revoke_td_frame(td, &vmcrc);
+}
+
+/*
+ * Kernel map background revoker thread.
+ */
+static void
+kmem_revoke_kproc(void *arg __unused)
+{
+	struct proc *p;
+	struct thread *td;
+	cheri_revoke_epoch_t epoch;
+	enum cheri_revoke_state asyncst;
+
+	for (;;) {
+		/* Check if we are scheduled to advance to the next epoch */
+		mtx_lock(&krevoke_mtx);
+		vm_map_lock(kernel_map);
+		asyncst = cheri_revoke_st_get_state(
+		    kernel_map->vm_cheri_async_revoke_st);
+		if (asyncst == CHERI_REVOKE_ST_NONE) {
+			vm_map_unlock(kernel_map);
+
+			msleep(&kernel_map->vm_cheri_async_revoke_st,
+			    &krevoke_mtx, PDROP, "krevoker", 0);
+			continue;
+		}
+		KASSERT(asyncst == CHERI_REVOKE_ST_INITING,
+		    ("kmem_revoke_kproc !ST_INITING"));
+		mtx_unlock(&krevoke_mtx);
+
+		/* Barrier phase */
+		atomic_store_int(&kmem_revoke_barrier, 0);
+		atomic_store_int(&kmem_revoke_release, 0);
+
+		epoch = cheri_revoke_st_get_epoch(
+		    kernel_map->vm_cheri_async_revoke_st);
+
+		critical_enter();
+		CTR1(KTR_CAPREVOKE, "Kernel barrier phase epoch=%lu", epoch);
+		/*
+		 * XXX-AM: We could try to use the existing smp_rendezvous, but
+		 * I want to ensure that we can't get interrupted during the
+		 * frame revocation, but also have tight control of what
+		 * capabilities can leak back into the frame between the
+		 * revocation and the time when we flip the GCLG.
+		 *
+		 * XXX-AM:
+		 * - I think the IPI handler may actually do the GCLG flipping,
+		 * and then wait for all CPUs to do the same.
+		 * I don't think I can let the threads run wild without knowing
+		 * that everyone has revoked the frame (there may be ways
+		 * around this).
+		 * - Can we just revoke the current kernel threads and
+		 * lazily revoke new threads as they are scheduled after the
+		 * epoch changed? This seems to be significantly better than
+		 * the ugly all-procs-threads scan
+		 *
+		 * Note: We don't IPI the current thread, we run under the
+		 * assumption that the kmem_revoke thread can never hold
+		 * revoked capabilities in its trapframe when entering the
+		 * barrier phase.
+		 * XXX-AM: How do we make sure? Do we need to self-revoke
+		 * instead?
+		 *
+		 * XXX-AM: Ways to deal with NMI?
+		 * XXX-AM: Do we need to disable interrupts on this core?
+		 */
+#ifdef SMP
+		if (mp_ncpus > 1) {
+			ipi_all_but_self(IPI_KERNEL_REVOKE_BARRIER);
+
+			while (atomic_load_int(&kmem_revoke_barrier) < mp_ncpus - 1)
+				cpu_spinwait();
+
+			CTR0(KTR_CAPREVOKE, "All CPUs at barrier");
+		}
+#endif
+		/* We should take locks here, but all CPUs are spinning... */
+		FOREACH_PROC_IN_SYSTEM(p) {
+			if (p == curproc)
+				continue;
+			FOREACH_THREAD_IN_PROC(p, td) {
+				kmem_revoke_td_frame(td);
+			}
+		}
+
+		/*
+		 * Update CLG
+		 * Note: we reuse the kernel pmap uclg.
+		 */
+		/* pmap_caploadgen_next(kernel_pmap); */
+		/* pmap_update_kernel_clg(kernel_pmap); */
+#ifdef SMP
+		atomic_add_int(&kmem_revoke_release, mp_ncpus);
+#endif
+		critical_exit();
+
+		cheri_revoke_st_set(&kernel_map->vm_cheri_async_revoke_st,
+		    epoch, CHERI_REVOKE_ST_INITED);
+		vm_map_unlock(kernel_map);
+
+		/* Revocation pass */
+		CTR1(KTR_CAPREVOKE, "Kernel async pass epoch=%lu", epoch);
+
+		vm_map_lock(kernel_map);
+		/* Update epoch to signal epoch closed and open a new enqueue epoch */
+		epoch++;
+		cheri_revoke_st_set(&kernel_map->vm_cheri_async_revoke_st,
+		    epoch, CHERI_REVOKE_ST_NONE);
+		kernel_revoke_info->epochs.enqueue = epoch;
+		kernel_revoke_info->epochs.dequeue = epoch;
+		vm_map_unlock(kernel_map);
+
+		/* Wakeup any sleepers waiting for the revoker to finish */
+		cv_broadcast(&kernel_map->vm_cheri_revoke_cv);
+		CTR1(KTR_CAPREVOKE, "Kernel async pass epoch=%lu (done)", epoch);
+	}
+
+	kproc_exit(0);
 }
 
 /*
@@ -199,6 +353,97 @@ kmem_quarantine(void *mem, size_t size)
 }
 
 /*
+ * Trigger a revocation pass on kernel_map.
+ *
+ * The kernel revocation is inherently asynchronous. This manages the epochs
+ * based on the kernel_map revoker async state. The synchronous state is unused.
+ *
+ * We don't use the user-space async revoker work queue so that the kernel
+ * revocation loop can diverge and perhaps we can tune priority.
+ *
+ * XXX-AM: This is the moral equivalent of kern_cheri_revoke that operates on
+ * the kernel_map. Since this is not a system call, this only operates
+ * asynchronously to avoid blocking.
+ *
+ * In principle, we should be able to merge this code and the kern_cheri_revoke
+ * state machine, however we don't necessarily have a thread structure here from
+ * which to grab the vmspace and vm_map, instead we use the kernel map
+ * and kernel_pmap directly. Note that locking is also slightly different.
+ *
+ * XXX-AM: do we need authorization to start a revocation pass?
+ */
+cheri_revoke_epoch_t
+kmem_revoke(void)
+{
+	cheri_revoke_epoch_t start_epoch, epoch;
+	enum cheri_revoke_state entryst;
+
+	KASSERT((curthread)->td_critnest == 0,
+	    ("kmem_revoke in critical section"));
+
+	vm_map_lock(kernel_map);
+	start_epoch = cheri_revoke_st_get_epoch(
+	    kernel_map->vm_cheri_async_revoke_st);
+	entryst = cheri_revoke_st_get_state(
+	    kernel_map->vm_cheri_async_revoke_st);
+
+	epoch = start_epoch;
+	if (entryst == CHERI_REVOKE_ST_NONE) {
+		/*
+		 * Advance state and wakeup the kernel revoker loop.
+		 * Note that the epoch does not change yet, we will
+		 * do that in the async worker when we are sure that
+		 * the epoch is fully open.
+		 */
+		KASSERT((epoch & 1) == 0, ("Odd epoch NONE"));
+		epoch++;
+		cheri_revoke_st_set(&kernel_map->vm_cheri_async_revoke_st, epoch,
+		    CHERI_REVOKE_ST_INITING);
+		kernel_revoke_info->epochs.enqueue = epoch;
+		vm_map_unlock(kernel_map);
+
+		mtx_lock(&krevoke_mtx);
+		wakeup_one(&kernel_map->vm_cheri_async_revoke_st);
+		mtx_unlock(&krevoke_mtx);
+	} else {
+		/*
+		 * Pending kernel revoker run,
+		 * schedule next pass immediately afterwards?
+		 */
+		vm_map_unlock(kernel_map);
+	}
+
+	return (start_epoch);
+}
+
+/*
+ * Sleep until the current epoch clears the given target epoch.
+ *
+ * XXX-AM: Should this look at the dequeue epoch or the distinction
+ * is just not useful for the kernel and we can always look at the
+ * kernel_map state? This has the downside of generating more lock
+ * contention on the kernel_map though.
+ */
+void
+kmem_wait_epoch_clears(cheri_revoke_epoch_t epoch)
+{
+	cheri_revoke_epoch_t now;
+
+	for (;;) {
+		vm_map_lock(kernel_map);
+		now = cheri_revoke_st_get_epoch(
+		    kernel_map->vm_cheri_async_revoke_st);
+		vm_map_unlock(kernel_map);
+		if (cheri_revoke_epoch_clears(now, epoch))
+			return;
+		mtx_lock(&krevoke_mtx);
+		cv_wait(&kernel_map->vm_cheri_revoke_cv, &krevoke_mtx);
+		mtx_unlock(&krevoke_mtx);
+	}
+
+}
+
+/*
  * Extend the shadow bitmap to the given memory region.
  *
  * This ensures that the shadow bitmap will cover the
@@ -249,27 +494,10 @@ kmem_shadow_map(vm_offset_t addr, size_t size)
 void
 kmem_cheri_revoke_init(void)
 {
-	/* int error; */
-	/* int cow = MAP_CREATE_SHADOW; */
-
-	/* // XXX how do I map this? It is outside of the kernel map... */
-	/* error = vm_map_reservation_create_locked(kernel_map, &start, */
-	/*     CHERI_REVOKE_KSHADOW_MAX - CHERI_REVOKE_KSHADOW_MIN, */
-	/*     VM_PROT_READ | VM_PROT_WRITE); */
-	/* /\* */
-	/*  * XXX-AM in principle we could still boot here, we just can't revoke? */
-	/*  *\/ */
-	/* if (error != KERN_SUCCESS) */
-	/* 	panic("Failed to reserve kernel shadow bitmap error: %d", error); */
-
-	/* error = vm_map_insert(kernel_map, kernel_shadow_object, 0, start, */
-	/*     start + shadow_size, VM_PROT_READ | VM_PROT_WRITE, */
-	/*     VM_PROT_READ | VM_PROT_WRITE, cow, start); */
-	/* if (error != KERN_SUCCESS) */
-	/* 	panic("Failed to map kernel shadow bitmap error: %d", error); */
-
 	vm_map_lock(kernel_map);
 
+	/* Not sure if this is useless, since vmem never releases kva */
+	/* kernel_map->vm_cheri_revoke_quarantining = true; */
 	kernel_map->vm_cheri_async_revoke_shadow = kernel_shadow_root_cap;
 
 	struct cheri_revoke_info init = {
@@ -285,3 +513,16 @@ kmem_cheri_revoke_init(void)
 
 	vm_map_unlock(kernel_map);
 }
+
+static void
+kmem_revoke_kproc_init(void *arg __unused)
+{
+	int error;
+
+	error = kproc_create(kmem_revoke_kproc, NULL, NULL, RFNOWAIT,
+	    0, "cheri_krevoke");
+	if (error != 0)
+		panic("%s: failed to create worker process", __func__);
+}
+SYSINIT(kmem_revoke_kproc, SI_SUB_KTHREAD_INIT, SI_ORDER_ANY,
+    kmem_revoke_kproc_init, NULL);
