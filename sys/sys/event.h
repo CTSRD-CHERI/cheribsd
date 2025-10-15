@@ -82,7 +82,7 @@
 #endif
 
 struct kevent {
-	__kuintcap_t	ident;		/* identifier for this event */
+	__uintptr_t	ident;		/* identifier for this event */
 	short		filter;		/* filter for event */
 	unsigned short	flags;		/* action flags for kqueue */
 	unsigned int	fflags;		/* filter flag value */
@@ -105,7 +105,7 @@ struct g_kevent_args {
 #if defined(_WANT_FREEBSD11_KEVENT)
 /* Older structure used in FreeBSD 11.x and older. */
 struct freebsd11_kevent {
-	__kuintcap_t	ident;		/* identifier for this event */
+	__intptr_t	ident;		/* identifier for this event */
 	short		filter;		/* filter for event */
 	unsigned short	flags;
 	unsigned int	fflags;
