@@ -122,7 +122,7 @@ static struct sysentvec elf_freebsd_sysvec = {
 };
 INIT_SYSENTVEC(elf_sysvec, &elf_freebsd_sysvec);
 
-static __ElfN(Brandinfo) freebsd_brand_info = {
+static const __ElfN(Brandinfo) freebsd_brand_info = {
 	.brand		= ELFOSABI_FREEBSD,
 	.machine	= EM_RISCV,
 	.compat_3_brand	= "FreeBSD",
@@ -136,7 +136,7 @@ static __ElfN(Brandinfo) freebsd_brand_info = {
 	.brand_note	= &__elfN(freebsd_brandnote),
 	.flags		= BI_CAN_EXEC_DYN | BI_BRAND_NOTE
 };
-SYSINIT(elf, SI_SUB_EXEC, SI_ORDER_FIRST,
+C_SYSINIT(elf, SI_SUB_EXEC, SI_ORDER_FIRST,
     (sysinit_cfunc_t)__elfN(insert_brand_entry), &freebsd_brand_info);
 
 void
