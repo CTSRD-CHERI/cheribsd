@@ -43,7 +43,7 @@ struct debug_monitor_state;
 #ifdef __CHERI_PURE_CAPABILITY__
 #define	PCPU_MD_FIELDS_PAD 0
 #else
-#define	PCPU_MD_FIELDS_PAD 197
+#define	PCPU_MD_FIELDS_PAD 189
 #endif
 
 #define	PCPU_MD_FIELDS							\
@@ -56,6 +56,7 @@ struct debug_monitor_state;
 	struct pmap *pc_curvmpmap;					\
 	uint64_t pc_mpidr;						\
 	u_int	pc_bcast_tlbi_workaround;				\
+	uint64_t pc_release_addr;					\
 	char __pad[PCPU_MD_FIELDS_PAD]	/* Pad to factor of PAGE_SIZE */
 
 #ifdef _KERNEL
