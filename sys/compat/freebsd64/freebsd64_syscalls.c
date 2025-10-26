@@ -604,4 +604,5 @@ const char *freebsd64_syscallnames[] = {
 	"freebsd64_setgroups",			/* 596 = freebsd64_setgroups */
 	"jail_attach_jd",			/* 597 = jail_attach_jd */
 	"jail_remove_jd",			/* 598 = jail_remove_jd */
+	"#599",			/* 599 = kexec_load */
 };

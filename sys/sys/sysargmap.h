@@ -420,6 +420,7 @@ static int sysargmask[] = {
 	[SYS_setgroups] = (0x0 | 0x2),
 	[SYS_jail_attach_jd] = (0x0),
 	[SYS_jail_remove_jd] = (0x0),
+	[SYS_kexec_load] = (0x0 | 0x4),
 };
 
 #endif /* !_SYSARGMAP_H_ */

@@ -539,4 +539,4 @@
 #define	FREEBSD64_SYS_freebsd64_setgroups	596
 #define	FREEBSD64_SYS_jail_attach_jd	597
 #define	FREEBSD64_SYS_jail_remove_jd	598
-#define	FREEBSD64_SYS_MAXSYSCALL	599
+#define	FREEBSD64_SYS_MAXSYSCALL	600
