@@ -33,7 +33,6 @@
 
 #include <cheri/cheri.h>
 
-#include <machine/armreg.h>
 #include <machine/cpu.h>
 #include <machine/hypervisor.h>
 
