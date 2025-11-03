@@ -1271,7 +1271,7 @@ nvme_ctrlr_shared_handler(void *arg)
 #define NVME_MAX_PAGES  (int)(1024 / sizeof(vm_page_t))
 
 static int
-nvme_user_ioctl_req(uintcap_t addr, size_t len, bool is_read,
+nvme_user_ioctl_req(uintptr_t addr, size_t len, bool is_read,
     vm_page_t *upages, int max_pages, int *npagesp, struct nvme_request **req,
     nvme_cb_fn_t cb_fn, void *cb_arg)
 {
@@ -1335,7 +1335,7 @@ nvme_ctrlr_passthrough_cmd(struct nvme_controller *ctrlr,
 			return (EIO);
 		}
 		if (is_user) {
-			ret = nvme_user_ioctl_req((uintcap_t)pt->buf, pt->len,
+			ret = nvme_user_ioctl_req((uintptr_t)pt->buf, pt->len,
 			    pt->is_read, upages, nitems(upages), &npages, &req,
 			    nvme_pt_done, pt);
 			if (ret != 0)

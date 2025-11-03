@@ -48,23 +48,23 @@ struct hypctx {
 #if __has_feature(capabilities)
 	uint64_t	cctlr_el0;
 	uint64_t	cctlr_el1;
-	uintcap_t	cid_el0;
-	uintcap_t	ddc_el0;
-	uintcap_t	rcsp_el0;
-	uintcap_t	rddc_el0;
-	uintcap_t	rctpidr_el0;
+	uintptr_t	cid_el0;
+	uintptr_t	ddc_el0;
+	uintptr_t	rcsp_el0;
+	uintptr_t	rddc_el0;
+	uintptr_t	rctpidr_el0;
 #endif
 
 	/*
 	 * EL1 control registers.
 	 */
 #if __has_feature(capabilities)
-	uintcap_t	elr_el1;	/* Exception Link Register */
-	uintcap_t	sp_el0;		/* Stack pointer */
-	uintcap_t	tpidr_el0;	/* EL0 Software ID Register */
-	uintcap_t	tpidrro_el0;	/* Read-only Thread ID Register */
-	uintcap_t	tpidr_el1;	/* EL1 Software ID Register */
-	uintcap_t	vbar_el1;	/* Vector Base Address Register */
+	uintptr_t	elr_el1;	/* Exception Link Register */
+	uintptr_t	sp_el0;		/* Stack pointer */
+	uintptr_t	tpidr_el0;	/* EL0 Software ID Register */
+	uintptr_t	tpidrro_el0;	/* Read-only Thread ID Register */
+	uintptr_t	tpidr_el1;	/* EL1 Software ID Register */
+	uintptr_t	vbar_el1;	/* Vector Base Address Register */
 #else
 	uint64_t	elr_el1;	/* Exception Link Register */
 	uint64_t	sp_el0;		/* Stack pointer */
