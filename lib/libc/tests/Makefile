@@ -16,6 +16,7 @@ TESTS_SUBDIRS+=	rpc
 TESTS_SUBDIRS+=	secure
 .endif
 TESTS_SUBDIRS+=	setjmp
+TESTS_SUBDIRS+=	stdbit
 TESTS_SUBDIRS+=	stdio
 TESTS_SUBDIRS+=	stdlib
 TESTS_SUBDIRS+=	stdtime
