@@ -585,7 +585,7 @@ kern_setcred_copyin_supp_groups(struct setcred *const wcred,
 }
 
 int
-user_setcred(struct thread *td, const u_int flags, struct setcred *wcred)
+user_setcred(struct thread *td, const u_int flags, struct setcred *const wcred)
 {
 #ifdef MAC
 	struct mac mac;
