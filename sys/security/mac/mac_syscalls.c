@@ -83,7 +83,7 @@ FEATURE(security_mac, "Mandatory Access Control Framework support");
  * if not NULL is filled with the userspace address for 'u_mac->m_string'.
  */
 int
-mac_label_copyin(const struct mac *const __capability u_mac,
+mac_label_copyin(const void *const __capability u_mac,
     struct mac *const mac, char * __capability *const u_string)
 {
 	char *buffer;
