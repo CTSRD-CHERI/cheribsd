@@ -1439,6 +1439,7 @@ freebsd64_setcred(struct thread *td, struct freebsd64_setcred_args *uap)
 	error = copyin(USER_PTR_OBJ(uap->wcred), &wcred64, sizeof(wcred64));
 	if (error != 0)
 		return (error);
+	memset(&wcred, 0, sizeof(wcred));
 	CP(wcred64, wcred, sc_uid);
 	CP(wcred64, wcred, sc_ruid);
 	CP(wcred64, wcred, sc_svuid);

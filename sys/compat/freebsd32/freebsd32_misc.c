@@ -4085,6 +4085,7 @@ freebsd32_setcred(struct thread *td, struct freebsd32_setcred_args *uap)
 	error = copyin(uap->wcred, &wcred32, sizeof(wcred32));
 	if (error != 0)
 		return (error);
+	memset(&wcred, 0, sizeof(wcred));
 	CP(wcred32, wcred, sc_uid);
 	CP(wcred32, wcred, sc_ruid);
 	CP(wcred32, wcred, sc_svuid);
