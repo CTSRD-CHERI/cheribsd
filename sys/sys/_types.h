@@ -67,7 +67,7 @@ typedef	__uint32_t	__uint_least32_t;
 typedef	__uint64_t	__uint_least64_t;
 typedef	__uint64_t	__uintmax_t;
 
-#ifdef __CHERI_PURE_CAPABILITY__
+#ifdef __CHERI__
 typedef	__intcap_t	__intptr_t;
 typedef	__intcap_t	__intfptr_t;
 typedef	__intptr_t	__int64ptr_t;
