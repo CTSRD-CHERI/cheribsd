@@ -77,10 +77,10 @@ typedef	__uintptr_t	__uint64ptr_t;
 #elif __SIZEOF_POINTER__ == 8
 typedef	__int64_t	__intptr_t;
 typedef	__int64_t	__intfptr_t;
-typedef	__intptr_t	__int64ptr_t;
+typedef	__int64_t	__int64ptr_t;
 typedef	__uint64_t	__uintptr_t;
 typedef	__uint64_t	__uintfptr_t;
-typedef	__uintptr_t	__uint64ptr_t;
+typedef	__uint64_t	__uint64ptr_t;
 #elif __SIZEOF_POINTER__ == 4
 typedef	__int32_t	__intptr_t;
 typedef	__int32_t	__intfptr_t;
