@@ -113,7 +113,7 @@ typedef	__int32_t	__ptrdiff_t;	/* ptr1 - ptr2 */
 #ifdef __PTRADDR_TYPE__
 typedef	__PTRADDR_TYPE__	__ptraddr_t;
 #else
-typedef	__uintptr_t	__ptraddr_t;
+typedef	__size_t		__ptraddr_t;
 #endif
 
 typedef	__ptraddr_t	__vm_offset_t;
