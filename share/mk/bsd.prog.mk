@@ -322,7 +322,7 @@ realinstall: _proginstall _debuginstall
 .ORDER: beforeinstall _proginstall _debuginstall
 _proginstall:
 .if defined(PROG)
-	${INSTALL} ${TAG_ARGS} -o ${BINOWN} -g ${BINGRP} -m ${BINMODE} \
+	${INSTALL} ${STRIP} ${TAG_ARGS} -o ${BINOWN} -g ${BINGRP} -m ${BINMODE} \
 	    ${_INSTALLFLAGS} ${PROG} ${DESTDIR}${BINDIR}/${PROGNAME}
 .endif
 .endif	# !target(realinstall)
