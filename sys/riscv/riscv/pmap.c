@@ -1209,29 +1209,48 @@ pmap_extract(pmap_t pmap, vm_offset_t va)
 vm_page_t
 pmap_extract_and_hold(pmap_t pmap, vm_offset_t va, vm_prot_t prot)
 {
+	pd_entry_t *l2p, l2;
 	pt_entry_t *l3p, l3;
 	vm_page_t m;
 	bool use;
 
 	m = NULL;
 	PMAP_LOCK(pmap);
-	l3p = pmap_l3(pmap, va);
-	if (l3p != NULL && (l3 = pmap_load(l3p)) != 0) {
+	l2p = pmap_l2(pmap, va);
+	if (l2p == NULL || ((l2 = pmap_load(l2p)) & PTE_V) == 0) {
+		;
+	} else if ((l2 & PTE_RWX) != 0) {
 		use = true;
-		if ((prot & VM_PROT_WRITE) != 0 && (l3 & PTE_W) == 0)
+		if ((prot & VM_PROT_WRITE) != 0 && (l2 & PTE_W) == 0)
 			use = false;
 #if __has_feature(capabilities)
-		if (VM_PROT_HAS_READ_CAP(prot) && (l3 & PTE_CR) == 0)
+		if (VM_PROT_HAS_READ_CAP(prot) && (l2 & PTE_CR) == 0)
 			use = false;
-		if (VM_PROT_HAS_WRITE_CAP(prot) && (l3 & PTE_CW) == 0)
+		if (VM_PROT_HAS_WRITE_CAP(prot) && (l2 & PTE_CW) == 0)
 			use = false;
 #endif
 		if (use) {
-			m = PTE_TO_VM_PAGE(l3);
-			if (!vm_page_wire_mapped(m))
-				m = NULL;
+			m = PHYS_TO_VM_PAGE(L2PTE_TO_PHYS(l2) +
+			    (va & L2_OFFSET));
+		}
+	} else {
+		l3p = pmap_l2_to_l3(l2p, va);
+		if ((l3 = pmap_load(l3p)) != 0) {
+			use = true;
+			if ((prot & VM_PROT_WRITE) != 0 && (l3 & PTE_W) == 0)
+				use = false;
+#if __has_feature(capabilities)
+			if (VM_PROT_HAS_READ_CAP(prot) && (l3 & PTE_CR) == 0)
+				use = false;
+			if (VM_PROT_HAS_WRITE_CAP(prot) && (l3 & PTE_CW) == 0)
+				use = false;
+#endif
+			if (use)
+				m = PTE_TO_VM_PAGE(l3);
 		}
 	}
+	if (m != NULL && !vm_page_wire_mapped(m))
+		m = NULL;
 	PMAP_UNLOCK(pmap);
 	return (m);
 }
