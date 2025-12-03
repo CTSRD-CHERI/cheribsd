@@ -542,7 +542,7 @@ packages update-packages: .PHONY
 # Don't build rarely used, semi-supported architectures unless requested.
 #
 .if defined(EXTRA_TARGETS)
-EXTRA_ARCHES_powerpc=	powerpc powerpcspe
+EXTRA_ARCHES_powerpc=	powerpc
 .endif
 .if defined(NO_CHERI_TARGETS)
 CHERI_ARCHES_arm64=

@@ -180,7 +180,6 @@ KNOWN_ARCHES?=	aarch64/arm64 \
 		powerpc \
 		powerpc64/powerpc \
 		powerpc64le/powerpc \
-		powerpcspe/powerpc \
 		riscv64/riscv \
 		riscv64c/riscv
 
@@ -1848,7 +1847,6 @@ KERNCONF=${KERNFAST}
 GENERIC_KERNCONF_SUFX_aarch64c=		-MORELLO-PURECAP
 GENERIC_KERNCONF_SUFX_powerpc64=	64
 GENERIC_KERNCONF_SUFX_powerpc64le=	64LE
-GENERIC_KERNCONF_powerpcspe=	MPC85XXSPE
 GENERIC_KERNCONF?=	${GENERIC_KERNCONF_${TARGET_ARCH}:UGENERIC${GENERIC_KERNCONF_SUFX_${TARGET_ARCH}}}
 INSTKERNNAME?=	kernel
 .if ${TARGET_ARCH} == "aarch64c"
