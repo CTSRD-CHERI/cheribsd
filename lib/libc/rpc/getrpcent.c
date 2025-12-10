@@ -782,9 +782,9 @@ rpc_unmarshal_func(char *buffer, size_t buffer_size, void *retval, va_list ap,
 
 	orig_buf = (char *)_ALIGN(orig_buf);
 	memcpy(orig_buf, buffer + sizeof(struct rpcent) + sizeof(char *) +
-	    ((char *)_ALIGN(p) - p),
+	    __nss_buf_misalignment(p),
 	    buffer_size - sizeof(struct rpcent) - sizeof(char *) -
-	    ((char *)_ALIGN(p) - p));
+	    __nss_buf_misalignment(p));
 	p = (char *)_ALIGN(p);
 
 	NS_APPLY_OFFSET(rpc->r_name, orig_buf, p, char *);
