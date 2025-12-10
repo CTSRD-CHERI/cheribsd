@@ -56,6 +56,10 @@ __FBSDID("$FreeBSD$");
 #include <vm/vm_param.h>
 #include <vm/vm_cheri_revoke.h>
 
+#ifdef CHERI_CAPREVOKE_KERNEL
+#include <machine/pte.h>
+#endif
+
 /*
  * Revocation test predicates
  */
@@ -535,4 +539,123 @@ kmem_revoke_md_init_pcpu0(struct pcpu *pcpup)
 
 	return (pcpu_state);
 }
+
+/*
+ * Handle kernel CLG.
+ * Note: this function runs with some important restrictions:
+ *
+ * 1. Interrupts are disabled
+ * 2. The kernel stack is substituted with a non-CLG faulting stack for this CPU.
+ * there must not be a context switch happening while in this state.
+ * 3. The stack space is limited to < PAGE_SIZE
+ * 4. No capabilities can be loaded from normal kernel memory, this includes
+ * global pointers from the GOT.
+ */
+int
+do_kmem_fault_revoke(struct kmem_revoke_pcpu *pcpu_state)
+{
+	uintptr_t *cutp, *endp;
+	uint64_t vaddr;
+	vm_paddr_t paddr;
+	pmap_krevoke_res_t res;
+	int lvl;
+	bool dirty = false;
+
+#ifdef INVARIANTS
+	if (pcpu_state->in_kmem_fault_handler) {
+		panic("Recursive kmem revoke fault");
+	}
+	pcpu_state->in_kmem_fault_handler = true;
 #endif
+
+	vaddr = READ_SPECIALREG(far_el1);
+	if (!ADDR_IS_KERNEL(vaddr)) {
+		panic("kmem_fault_revoke !ADDR_IS_KERNEL");
+	}
+
+	res = pmap_krevoke_acquire_page(vaddr, pcpu_state, &paddr, &lvl);
+	if (res != PMAP_KREVOKE_RES_OK) {
+	    goto done;
+	}
+
+	/*
+	 * Do the actual sweep.
+	 * XXX-AM: Duplicates logic in vm_do_cheri_revoke. Ideally we could
+	 * converge it but I don't want to use the kernel_pmap or
+	 * PHYS_TO_DMAP, both of which cause GOT accesses.
+	 */
+	cutp = (uintptr_t *)((uintptr_t)pcpu_state->dmap_cap +
+	    (paddr - pcpu_state->dmap_phys_base));
+	cutp = cheri_bounds_set_exact(cutp, pagesizes[lvl]);
+	endp = cutp + pagesizes[lvl] / sizeof(uintptr_t);
+	for (; cutp < endp; cutp++) {
+		uintptr_t cut = *cutp;
+		void *cscratch;
+		ptraddr_t va = cheri_base_get(cut);
+		int perms = cheri_perms_get(cut);
+		int stxr_status = 1;
+		/*
+		 * Note: checking the address is not enough, because
+		 * a kernel capability may have its address out of bounds.
+		 * This is a real problem because a sufficiently oob adderss
+		 * may cause the probe function to access an unmapped shadow
+		 * page and panic the kernel.
+		 */
+		if (!ADDR_IS_KERNEL(va) || !cheri_tag_get(cut) || perms == 0
+		    || (va >= CHERI_REVOKE_KSHADOW_MIN
+			&& va < CHERI_REVOKE_KSHADOW_MAX)
+		    || (va >=  DMAP_MIN_ADDRESS && va < DMAP_MAX_ADDRESS)) {
+			/* XXX log stats: found data or already revoked cap */
+			continue;
+		}
+
+		/* Check the shadow bitmap and revoke.
+		 * Note that the probe may cause a page fault if the
+		 * shadow has never been mapped.
+		 * These are hard to handle as a nested fault here, so
+		 * it will be emulated as zero read for now.
+		 */
+		if (kmem_shadow_probe(pcpu_state->shadow_cap, cut)) {
+			uintptr_t cutr = cheri_revoke_cap(cut);
+
+			__asm__ __volatile__ (
+				"0: ldxr %[cscratch], [%[cutp]]\n\t"
+				"cmp %[cscratch], %[cut]\n\t"
+				"bne 1f\n\t"
+				"stxr %w[stxr_status], %[cutr], [%[cutp]]\n\t"
+				"cbnz %w[stxr_status], 0b\n\t"
+				"1:\n\t"
+				: [stxr_status] "+&r" (stxr_status),
+				  [cscratch] "=&C" (cscratch), [cutr] "+C" (cutr)
+				: [cut] "C" (cut), [cutp] "C" (cutp)
+				: "memory");
+
+			/* stxr returns 0 on success */
+			if (__predict_true(stxr_status == 0)) {
+				// XXX log stats: caps_cleared
+				/* CHERI_REVOKE_STATS_BUMP(crst, caps_cleared); */
+			} else if (!cheri_tag_get(cscratch) ||
+			    cheri_revoke_is_revoked(cscratch)) {
+				/* Data or revoked cap, nothing to do */
+				// XXX log stats?
+			} else {
+				/* Unexpected capability at cutp */
+				// XXX log stats?
+				dirty = true;
+			}
+		} else {
+			dirty = true;
+		}
+	}
+	pmap_krevoke_release_page(vaddr, pcpu_state);
+
+	// XXX log dirty-ness
+	(void)dirty;
+done:
+#ifdef INVARIANTS
+	pcpu_state->in_kmem_fault_handler = false;
+#endif
+	return (0);
+}
+
+#endif /* CHERI_CAPREVOKE_KERNEL */

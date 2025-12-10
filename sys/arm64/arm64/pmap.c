@@ -7319,7 +7319,8 @@ pmap_krevoke_shadow_alloc_l2(void)
  * kva_free, so once kva is imported in the kernel_arena, it will never
  * be released.
  *
- * Releasing shadow-bitmap pages is left for later work.
+ * Releasing shadow-bitmap is of dubious utility since the kernel pmap
+ * never shrinks.
  *
  * XXX-AM: This code could be unified with the pmap_asan implementation.
  */
@@ -7331,6 +7332,9 @@ pmap_krevoke_shadow_enter(vm_offset_t va)
 
 	mtx_assert(&kernel_map->system_mtx, MA_OWNED);
 	/* XXX-AM: Do we need to ensure that kernel_pmap is also locked? */
+
+	KASSERT(va >= CHERI_REVOKE_KSHADOW_MIN && va < CHERI_REVOKE_KSHADOW_MAX,
+	    ("Invalid kernel shadow va: %#lx", va));
 
 	/* Handle early enter? */
 	CTR1(KTR_PMAP, "pmap_krevoke_shadow_enter: va %#lx", va);
@@ -7365,6 +7369,162 @@ pmap_kernel_caploadgen_next(void)
 {
 	pmap_s1_invalidate_all(kernel_pmap);
 	kernel_pmap->flags.uclg++;
+}
+
+/*
+ * Reconstruct a dmap pointer without using the GOT.
+ */
+static inline void *
+pmap_krevoke_phys_to_dmap(struct kmem_revoke_pcpu *pcpu_state, vm_paddr_t pa)
+{
+	uintptr_t dmap_ptr = (uintptr_t)pcpu_state->dmap_cap;
+
+	dmap_ptr += pa - pcpu_state->dmap_phys_base;
+	/* XXX-AM: bounds */
+	return ((void *)dmap_ptr);
+}
+
+/*
+ * Lookup the kernel PTE for a va without using the GOT.
+ */
+static pt_entry_t *
+pmap_krevoke_pte(struct kmem_revoke_pcpu *pcpu_state, vm_offset_t va, int *lvlp)
+{
+	pd_entry_t *l0, *l1, *l2, tpde;
+	pt_entry_t *l3;
+	pt_entry_t *pte, tpte;
+	vm_paddr_t base;
+	int lvl;
+
+	/*
+	 * We could load the global kernel pmap pointer
+	 * from the GOT via the DMAP.
+	 * This can rely on the fact that the .text section is
+	 * contiguous in DMAP as well.
+	 * However this is fairly involved because we need to
+	 * fetch the GOT va, kextract the GOT PA and tranlsate
+	 * that to a pointer into the DMAP.
+	 *
+	 * Instead of using pmap, we grab ttbr1_el1 and perform the
+	 * PT walk manually.
+	 */
+	base = READ_SPECIALREG(ttbr1_el1) & TTBR_BADDR;
+	l0 = pmap_krevoke_phys_to_dmap(pcpu_state, base);
+	tpde = l0[pmap_l0_index(va)];
+	if ((tpde & ATTR_DESCR_MASK) != L0_TABLE) {
+		panic("Invalid L0 PTE");
+	}
+
+	l1 = pmap_krevoke_phys_to_dmap(pcpu_state, PTE_TO_PHYS(tpde));
+	tpde = l1[pmap_l1_index(va)];
+	if ((tpde & ATTR_DESCR_MASK) != L1_TABLE) {
+		panic("Invalid L1 PTE");
+	}
+
+	l2 = pmap_krevoke_phys_to_dmap(pcpu_state, PTE_TO_PHYS(tpde));
+	tpde = l2[pmap_l2_index(va)];
+	if ((tpde & ATTR_DESCR_MASK) != L2_TABLE) {
+		lvl = 2;
+		pte = &l2[pmap_l2_index(va)];
+	} else {
+		l3 = pmap_krevoke_phys_to_dmap(pcpu_state, PTE_TO_PHYS(tpde));
+		pte = &l3[pmap_l3_index(va)];
+		tpte = pmap_load(pte);
+		if ((tpte & ATTR_DESCR_MASK) != L3_PAGE) {
+			    panic("Invalid L3 PTE");
+		}
+		if ((tpte & ATTR_CONTIGUOUS) != 0) {
+			lvl = 1;
+		} else {
+			lvl = 0;
+		}
+	}
+
+	if (lvlp != NULL) {
+		*lvlp = lvl;
+	}
+	return (pte);
+}
+
+/*
+ * Lookup a given VMA and lock the corresponding kernel page
+ * for the duration of the revoker page visit.
+ *
+ * XXX-AM: Known issues:
+ * - used by the fault revoke visit, so it may not use the GOT
+ * - page wiring and pmap locks are ignored (see comments on
+ * do_kmem_fault_revoke)
+ * - superpage splitting is not handled
+ * - page idling is not handled
+ * - the use of ttbr in theory requires a critical section, skipping
+ * it should work as the kernel is aways mapped (as a first approximation)
+ */
+pmap_krevoke_res_t
+pmap_krevoke_acquire_page(vm_offset_t va, struct kmem_revoke_pcpu *pcpu_state,
+    vm_paddr_t *paddrp, int *lvlp)
+{
+	pt_entry_t *pte, tpte;
+	int pte_clg;
+	int sclg;
+
+	/* XXX-AM: Do I need to lock the kernel_pmap? */
+	/* XXX-AM: Do I need to wire the page? */
+	pte = pmap_krevoke_pte(pcpu_state, va, lvlp);
+	KASSERT(pte != NULL, ("Invalid kernel PTE: %lx", va));
+
+	tpte = pmap_load(pte);
+	*paddrp = PTE_TO_PHYS(tpte);
+	switch (tpte & ATTR_LC_MASK) {
+	case ATTR_LC_DISABLED:
+	case ATTR_LC_ENABLED:
+		/* Always ok or always disable. */
+		return (PMAP_KREVOKE_RES_UNABLE);
+	case ATTR_LC_GEN0:
+	case ATTR_LC_GEN1:
+		break;
+	}
+
+	/* Could read this from kernel_pmap, but must bypass the GOT */
+	sclg = (READ_SPECIALREG(cctlr_el1) & CCTLR_EL1_TGEN1_MASK) != 0;
+	pte_clg = (tpte & ATTR_LC_GEN_MASK) != 0;
+	if (pte_clg == sclg) {
+		/* Unclear to me why we fence in pmap_caploadgen_update */
+		return (PMAP_KREVOKE_RES_ALREADY);
+	}
+
+	return (PMAP_KREVOKE_RES_OK);
+}
+
+/*
+ * Release kernel page after revoker visit.
+ *
+ * Update PTE bits to next generation.
+ * See pmap_krevoke_acquire_page().
+ */
+pmap_krevoke_res_t
+pmap_krevoke_release_page(vm_offset_t va, struct kmem_revoke_pcpu *pcpu_state)
+{
+	pt_entry_t *pte;
+	int sclg;
+
+	pte = pmap_krevoke_pte(pcpu_state, va, NULL);
+	KASSERT(pte != NULL, ("Kernel PTE disappered: %lx", va));
+
+	/* Could read this from kernel_pmap, but must bypass the GOT */
+	sclg = (READ_SPECIALREG(cctlr_el1) & CCTLR_EL1_TGEN1_MASK) != 0;
+	if (sclg) {
+		atomic_set_64(pte, ATTR_LC_GEN_MASK);
+	} else {
+		atomic_clear_64(pte, ATTR_LC_GEN_MASK);
+	}
+
+	/* pmap_s1_invalidate_page() */
+	dsb(ishst);
+	pmap_s1_invalidate_kernel(TLBI_VA(va), true);
+	dsb(ish);
+	isb();
+
+	return (PMAP_KREVOKE_RES_OK);
 }
 #endif /* CHERI_CAPREVOKE_KERNEL*/
 #endif /* CHERI_CAPREVOKE */

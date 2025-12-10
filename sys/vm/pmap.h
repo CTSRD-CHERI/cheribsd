@@ -142,10 +142,26 @@ enum pmap_caploadgen_res pmap_caploadgen_update(pmap_t, vm_offset_t,
 void		 pmap_caploadgen_next(pmap_t pmap);
 void		 pmap_update_clg(pmap_t pmap);
 void		 pmap_assert_consistent_clg(pmap_t, vm_offset_t);
+
+/* pmap kernel revocation interface */
 #ifdef CHERI_CAPREVOKE_KERNEL
+typedef enum pmap_krevoke_res {
+    PMAP_KREVOKE_RES_OK = 0,
+    PMAP_KREVOKE_RES_ALREADY = 1,
+    PMAP_KREVOKE_RES_UNABLE = 2,
+} pmap_krevoke_res_t;
+
+struct kmem_revoke_pcpu;
+
+void		 pmap_krevoke_bootstrap(void);
+void		 pmap_krevoke_shadow_enter(vm_offset_t va);
+pmap_krevoke_res_t pmap_krevoke_acquire_page(vm_offset_t va,
+    struct kmem_revoke_pcpu *pcpu_state, vm_paddr_t *paddrp, int *lvlp);
+pmap_krevoke_res_t pmap_krevoke_release_page(vm_offset_t va,
+    struct kmem_revoke_pcpu *pcpu_state);
 void		 pmap_kernel_caploadgen_next(void);
 #endif
-#endif
+#endif /* CHERI_CAPREVOKE */
 void		 pmap_clear_modify(vm_page_t m);
 void		 pmap_copy(pmap_t, pmap_t, vm_offset_t, vm_size_t, vm_offset_t);
 void		 pmap_copy_page(vm_page_t, vm_page_t);

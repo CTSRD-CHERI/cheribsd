@@ -674,6 +674,20 @@ do_el1h_sync(struct thread *td, struct trapframe *frame)
 	CTR4(KTR_TRAP, "%s: exception=%lu, elr=0x%lx, esr=0x%lx",
 	    __func__, exception, frame->tf_elr, esr);
 
+#if defined(CHERI_CAPREVOKE_KERNEL) && defined(INVARIANTS)
+	/*
+	 * There should never be page faults in the kernel shadow region.
+	 * The shadow region is always pre-filled on pmap_growkernel.
+	 * Depending on where this happens, it may be that the panic itself
+	 * will cause a nested CLG fault trying to load ELR from the trapframe;
+	 * the panic message is "best-effort".
+	 */
+	if (far >= CHERI_REVOKE_KSHADOW_MIN && far < CHERI_REVOKE_KSHADOW_MAX) {
+		panic("Unexpected shadow probe fault: %#lx at %#lx", far,
+		    (ptraddr_t)frame->tf_elr);
+	}
+#endif
+
 	/*
 	 * Enable debug exceptions if we aren't already handling one. They will
 	 * be masked again in the exception handler's epilogue.

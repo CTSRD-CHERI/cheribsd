@@ -29,6 +29,8 @@
 
 #include <machine/asm.h>
 #include <machine/armreg.h>
+#include <machine/param.h>
+#include <machine/vmparam.h>
 
 #include "assym.inc"
 #include <sys/intr.h>
@@ -278,11 +280,60 @@
 
 ENTRY(handle_el1h_sync)
 	save_registers 1
+#ifdef CHERI_CAPREVOKE_KERNEL
+	/*
+	 * Note this must occur before any loads and we are
+	 * not allowed to load any capabilities from normal
+	 * memory.
+	 * Data loads should be allowed, capability-wide data
+	 * loads are not permitted, because the arch may decide to trap.
+	 * XXX-AM: Pre-filter kernel data aborts, the C dispatcher will
+	 * do the rest. Should move most of the checks in assembly, keep
+	 * in C for flexiblility.
+	 */
+	mrs	x13, far_el1
+	ldr	x1, =VM_MAX_USER_ADDRESS
+	cmp	x13, x1
+	b.ls	1f
+	mrs	x13, esr_el1
+	ldr	x1, =ESR_ELx_EC_MASK
+	and	x1, x13, x1
+	lsr	x1, x1, #ESR_ELx_EC_SHIFT
+	mov	x2, #EXCP_DATA_ABORT
+	cmp	x1, x2
+	b.ne	1f
+
+	/* CRG faults are only on loads */
+	ldr	x1, =ISS_DATA_WnR
+	and	x1, x13, x1
+	cbnz	x1, 1f
+
+	/* LC faults trigger the revocation page sweep */
+	ldr	x1, =ISS_DATA_DFSC_MASK
+	ldr	x2, =ISS_DATA_DFSC_LC_SC
+	and	x1, x13, x1
+	cmp	x1, x2
+	b.ne	1f
+
+	/* Note: ctpidr_el1 points to memory that does not trigger CRG-faults */
+	mrs	c0, ctpidr_el1
+	ldr	c1, [c0, #KMEM_REVOKE_PCPU_STACK]
+	mov	c2, csp
+	str	c2, [c1, #-CAP_WIDTH]!
+	mov	csp, c1
+	bl		do_kmem_fault_revoke
+	/* Re-install original stack */
+	ldr	c0, [csp], #CAP_WIDTH
+	mov	csp, c0
+	b	2f
+1:
+#endif
 	KMSAN_ENTER
 	ldr	PTR(0), [PTR(18), #PC_CURTHREAD]
 	mov	PTR(1), PTRN(sp)
 	bl	do_el1h_sync
 	KMSAN_LEAVE
+2:
 	restore_registers 1
 	ERET
 END(handle_el1h_sync)

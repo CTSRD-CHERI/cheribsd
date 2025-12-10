@@ -85,10 +85,6 @@ MTX_SYSINIT(krevoke_mtx, &krevoke_mtx, "kmem async revoker", MTX_DEF);
 static vm_offset_t
 kmem_shadow_granule_offset(ptraddr_t addr)
 {
-	/* Exclude the DMAP for now */
-	KASSERT(addr >= VM_MIN_KERNEL_ADDRESS && addr < VM_MAX_KERNEL_ADDRESS,
-	    ("Invalid kernel address to quarantine %lx", addr));
-
 	return ((addr - VM_MIN_KERNEL_ADDRESS) / CHERI_REVOKE_KSHADOW_GRANULE);
 }
 
@@ -227,9 +223,9 @@ kmem_revoke_kproc(void *arg __unused)
 		 * - Can we just revoke the current kernel threads and
 		 * lazily revoke new threads as they are scheduled after the
 		 * epoch changed? This seems to be significantly better than
-		 * the ugly all-procs-threads scan
+		 * the all-procs-threads scan
 		 *
-		 * Note: We don't IPI the current thread, we run under the
+		 * Note: We don't revoke the current thread, we run under the
 		 * assumption that the kmem_revoke thread can never hold
 		 * revoked capabilities in its trapframe when entering the
 		 * barrier phase.
@@ -238,6 +234,8 @@ kmem_revoke_kproc(void *arg __unused)
 		 *
 		 * XXX-AM: Ways to deal with NMI?
 		 * XXX-AM: Do we need to disable interrupts on this core?
+		 * Since the revoker proc is privileged insofar its trapframe
+		 * is not revoked, is there a risk to leak things on interrupt?
 		 */
 #ifdef SMP
 		if (mp_ncpus > 1) {
@@ -301,6 +299,57 @@ kmem_revoke_kproc(void *arg __unused)
 }
 
 /*
+ * Probe the kernel shadow bitmap for a given capability.
+ *
+ * Note: while this is MI code, it runs during kernel CRG fault handling
+ * in a very constrained context.
+ * XXX-AM: there is good reason to make the entire shadow handling
+ * an MD layer, so that such quirks can be accounted for. Currently this
+ * function does not need GOT or have locking requirements, so it is
+ * fine to run in the CRG exception context.
+ */
+int
+kmem_shadow_probe(const uint64_t *shadow, uintptr_t obj)
+{
+	uint64_t bmbits;
+	const uint64_t *bmloc;
+	ptraddr_t va = cheri_base_get(obj);
+	size_t len = cheri_length_get(obj);
+	int perms = cheri_perms_get(obj);
+
+	KASSERT(cheri_tag_get(obj) != 0, ("Shadow probe invalid cap %p",
+	    (void *)obj));
+	/*
+	 * Should never probe capabilities in the direct map or in the
+	 * revoker shadow bitmap.
+	 */
+	KASSERT(va < CHERI_REVOKE_KSHADOW_MIN || va >= CHERI_REVOKE_KSHADOW_MAX,
+	    ("Invalid kmem_shadow_probe of kshadow pointer: %#lx", va));
+	KASSERT(va < DMAP_MIN_ADDRESS || va >= DMAP_MAX_ADDRESS,
+	    ("Invalid kmem_shadow_probe of dmap pointer: %#lx", va));
+	KASSERT(va >= VM_MIN_KERNEL_ADDRESS && va < VM_MAX_KERNEL_ADDRESS,
+	    ("Invalid kmem_shadow_probe of %#lx", va));
+
+	bmloc = (uint64_t *)((uintptr_t)shadow + kmem_shadow_word_offset(va));
+	/*
+	 * May race with painting, but this is not be a problem because we
+	 * will pick it up again in the next epoch.
+	 */
+	bmbits = *bmloc;
+	if (bmbits == 0) {
+		return (0);
+	}
+
+	if (bmbits & kmem_shadow_first_word_mask(va, len)) {
+		if (__builtin_expect(perms & CHERI_PERM_SW_VMEM, 0)) {
+			return (0);
+		}
+		return (perms & CHERI_PERMS_HWALL_MEMORY) != 0;
+	}
+	return (0);
+}
+
+/*
  * Paint the kernel shadow bitmap corresponding to the given memory region.
  *
  * It is interesting how we deal with double-free, because these can occur
@@ -342,6 +391,9 @@ kmem_quarantine(void *mem, size_t size)
 
 	KASSERT(cheri_tag_get(kernel_shadow_root_cap),
 	    ("Invalid kernel shadow root %#p", kernel_shadow_root_cap));
+	/* Exclude the DMAP for now */
+	KASSERT(addr >= VM_MIN_KERNEL_ADDRESS && addr < VM_MAX_KERNEL_ADDRESS,
+	    ("Invalid kernel address to quarantine %lx", addr));
 
 	fwo = kmem_shadow_word_offset(addr);
 	lwo = kmem_shadow_last_word_offset(addr, size);
@@ -487,6 +539,9 @@ kmem_shadow_map(vm_offset_t addr, size_t size)
 	size = roundup2(size, CHERI_REVOKE_KSHADOW_GRANULE);
 	shadow_start = rounddown2(kmem_shadow_word_offset(addr), PAGE_SIZE);
 	shadow_end = roundup2(kmem_shadow_word_offset(addr + size), PAGE_SIZE);
+
+	CTR4(KTR_CAPREVOKE, "kernel shadow map %#lx-%#lx for %#lx-%#lx",
+	  shadow_start, shadow_end, addr, addr + size);
 
 	for (i = 0; i < howmany(shadow_end - shadow_start, PAGE_SIZE); i++) {
 		pmap_krevoke_shadow_enter(CHERI_REVOKE_KSHADOW_MIN +

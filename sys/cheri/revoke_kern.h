@@ -165,6 +165,10 @@ extern int security_cheri_runtime_revocation_async;
 struct vmspace;
 void cheri_revoke_vmspace_fork(struct vmspace *dst, struct vmspace *src);
 
+/*
+ * XXX-AM: is this the right place?
+ * These should probably go in vm/vm_kern.h and vm/pmap.h
+ */
 #ifdef CHERI_CAPREVOKE_KERNEL
 struct cheri_kernel_revoke_info {
 	struct cheri_revoke_epochs epochs;
@@ -181,17 +185,17 @@ extern void *kernel_shadow_root_cap;
 extern volatile int kmem_revoke_barrier;
 extern volatile int kmem_revoke_release;
 
+/* Kernel revocation API surface */
+
 void kmem_cheri_revoke_init(void);
 int kmem_quarantine(void *mem, size_t size);
 cheri_revoke_epoch_t kmem_revoke(void);
-void kmem_shadow_map(vm_offset_t addr, size_t size);
 void kmem_wait_epoch_clears(cheri_revoke_epoch_t epoch);
+void kmem_shadow_map(vm_offset_t addr, size_t size);
+int kmem_shadow_probe(const uint64_t *shadow, uintptr_t obj);
 
 /* MD interface */
 bool kmem_shadow_set_first_word(uint64_t *shadow, void *obj, uint64_t mask);
-void pmap_krevoke_bootstrap(void);
-void pmap_krevoke_shadow_enter(vm_offset_t va);
-
 #endif
 #endif
 
