@@ -34,7 +34,7 @@
  * Machine dependent constants for RISC-V.
  */
 
-#include <machine/_align.h>
+#include <sys/_align.h>
 
 #define	STACKALIGNBYTES	(16 - 1)
 #define	STACKALIGN(p)	(__builtin_align_down((p), STACKALIGNBYTES + 1))
