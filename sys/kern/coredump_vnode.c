@@ -172,14 +172,14 @@ vnode_close_locked(struct thread *td, struct vnode *vp)
 }
 
 int
-core_vn_write(const struct coredump_writer *cdw, const void * __capability base,
+core_vn_write(const struct coredump_writer *cdw, const void *base,
     size_t len, off_t offset, enum uio_seg seg, struct ucred *cred,
     size_t *resid, struct thread *td)
 {
 	struct coredump_vnode_ctx *ctx = cdw->ctx;
 
 	return (vn_rdwr_inchunks(UIO_WRITE, ctx->vp,
-	    __DECONST_CAP(void * __capability, base), len, offset, seg,
+	    __DECONST_CAP(void *, base), len, offset, seg,
 	    IO_UNIT | IO_DIRECT | IO_RANGELOCKED, cred, ctx->fcred, resid, td));
 }
 

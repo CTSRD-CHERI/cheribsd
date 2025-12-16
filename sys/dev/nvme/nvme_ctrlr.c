@@ -1281,7 +1281,7 @@ nvme_user_ioctl_req(uintcap_t addr, size_t len, bool is_read,
 	if (is_read)
 		prot |= VM_PROT_WRITE;	/* Device will write to host memory */
 	err = vm_fault_hold_pages(&curproc->p_vmspace->vm_map,
-	    (void * __capability)addr, len, prot, upages, max_pages, npagesp);
+	    (void *)addr, len, prot, upages, max_pages, npagesp);
 	if (err != 0)
 		return (err);
 	*req = nvme_allocate_request_null(M_WAITOK, cb_fn, cb_arg);

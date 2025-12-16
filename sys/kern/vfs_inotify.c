@@ -910,8 +910,8 @@ fget_inotify(struct thread *td, int fd, const cap_rights_t *needrightsp,
 }
 
 int
-kern_inotify_add_watch(int fd, int dfd, const char * __capability path,
-    uint32_t mask, struct thread *td)
+kern_inotify_add_watch(int fd, int dfd, const char *path, uint32_t mask,
+    struct thread *td)
 {
 	struct nameidata nd;
 	struct file *fp;

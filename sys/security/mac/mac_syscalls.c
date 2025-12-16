@@ -83,8 +83,8 @@ FEATURE(security_mac, "Mandatory Access Control Framework support");
  * if not NULL is filled with the userspace address for 'u_mac->m_string'.
  */
 int
-mac_label_copyin(const struct mac *const __capability u_mac,
-    struct mac *const mac, char * __capability *const u_string)
+mac_label_copyin(const struct mac *constu_mac,
+    struct mac *const mac, char **const u_string)
 {
 	char *buffer;
 	int error;
@@ -126,9 +126,9 @@ sys___mac_get_pid(struct thread *td, struct __mac_get_pid_args *uap)
 }
 
 int
-kern_mac_get_pid(struct thread *td, pid_t pid, void * __capability mac_p)
+kern_mac_get_pid(struct thread *td, pid_t pid, void *mac_p)
 {
-	char *buffer, * __capability u_buffer;
+	char *buffer, *u_buffer;
 	struct mac mac;
 	struct proc *tproc;
 	struct ucred *tcred;
@@ -173,9 +173,9 @@ sys___mac_get_proc(struct thread *td, struct __mac_get_proc_args *uap)
 }
 
 int
-kern_mac_get_proc(struct thread *td, void * __capability mac_p)
+kern_mac_get_proc(struct thread *td, void *mac_p)
 {
-	char *buffer, * __capability u_buffer;
+	char *buffer, *u_buffer;
 	struct mac mac;
 	int error;
 
@@ -284,7 +284,7 @@ sys___mac_set_proc(struct thread *td, struct __mac_set_proc_args *uap)
 }
 
 int
-kern_mac_set_proc(struct thread *td, void * __capability mac_p)
+kern_mac_set_proc(struct thread *td, void *mac_p)
 {
 	struct ucred *newcred, *oldcred;
 	void *intlabel;
@@ -333,9 +333,9 @@ sys___mac_get_fd(struct thread *td, struct __mac_get_fd_args *uap)
 }
 
 int
-kern_mac_get_fd(struct thread *td, int fd, void * __capability mac_p)
+kern_mac_get_fd(struct thread *td, int fd, void *mac_p)
 {
-	char * __capability u_buffer, *buffer;
+	char *u_buffer, *buffer;
 	struct label *intlabel;
 	struct file *fp;
 	struct mac mac;
@@ -432,10 +432,10 @@ sys___mac_get_link(struct thread *td, struct __mac_get_link_args *uap)
 }
 
 int
-kern_mac_get_path(struct thread *td, const char * __capability path_p,
-   void * __capability mac_p, int follow)
+kern_mac_get_path(struct thread *td, const char *path_p,
+   void *mac_p, int follow)
 {
-	char * __capability u_buffer, *buffer;
+	char *u_buffer, *buffer;
 	struct nameidata nd;
 	struct label *intlabel;
 	struct mac mac;
@@ -480,7 +480,7 @@ sys___mac_set_fd(struct thread *td, struct __mac_set_fd_args *uap)
 }
 
 int
-kern_mac_set_fd(struct thread *td, int fd, void * __capability mac_p)
+kern_mac_set_fd(struct thread *td, int fd, void *mac_p)
 {
 	struct label *intlabel;
 	struct pipe *pipe;
@@ -586,8 +586,8 @@ sys___mac_set_link(struct thread *td, struct __mac_set_link_args *uap)
 }
 
 int
-kern_mac_set_path(struct thread *td, const char * __capability path_p,
-    void * __capability mac_p, int follow)
+kern_mac_set_path(struct thread *td, const char *path_p,
+    void *mac_p, int follow)
 {
 	struct label *intlabel;
 	struct nameidata nd;
@@ -634,8 +634,8 @@ sys_mac_syscall(struct thread *td, struct mac_syscall_args *uap)
 }
 
 int
-kern_mac_syscall(struct thread *td, const char * __capability policy, int call,
-    void * __capability arg)
+kern_mac_syscall(struct thread *td, const char *policy, int call,
+    void *arg)
 {
 	struct mac_policy_conf *mpc;
 	char target[MAC_MAX_POLICY_NAME];

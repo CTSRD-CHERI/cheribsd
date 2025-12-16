@@ -87,7 +87,7 @@
     ((void *)(uintptr_t)(ptr) == NULL ? NULL :				\
      ((vm_offset_t)(ptr) < 4096 ||					\
       (vm_offset_t)(ptr) > VM_MAXUSER_ADDRESS) ?			\
-	(void * __capability)(__uintcap_t)(ptraddr_t)(ptr) :		\
+	(void *)(__uintptr_t)(ptraddr_t)(ptr) :				\
 	__builtin_cheri_address_set((cap), (ptraddr_t)(ptr)))
 
 #define	USER_PTR_UNBOUND(ptr)						\
@@ -98,7 +98,7 @@
 
 #define	USER_PTR(ptr, len)						\
 ({									\
-	void * __capability unbound = USER_PTR_UNBOUND(ptr);		\
+	void *unbound = USER_PTR_UNBOUND(ptr);				\
 	(security_cheri_bound_legacy_capabilities &&			\
 	    __builtin_cheri_tag_get(unbound) ?				\
 	    __builtin_cheri_bounds_set(unbound, (len)) : unbound);	\
