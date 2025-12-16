@@ -73,7 +73,7 @@ _thread_fdprintf(int fd, const char *fmt, ...)
 void
 _thread_vfdprintf(int fd, const char *fmt, va_list ap)
 {
-	static const char digits[16] = "0123456789abcdef";
+	static const char digits[16] __nonstring = "0123456789abcdef";
 	/* XXX_AR: we should print capabilities not ptraddr_t -> increase size */
 	char buf[40];
 	char *s;
