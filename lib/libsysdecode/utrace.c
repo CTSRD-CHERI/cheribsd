@@ -288,10 +288,12 @@ sysdecode_utrace(FILE *fp, void *p, size_t len)
 	struct utrace_malloc_cheri *mc;
 #endif
 #endif
-	static const char rtld_utrace_sig[RTLD_UTRACE_SIG_SZ] = RTLD_UTRACE_SIG;
+	static const char rtld_utrace_sig[RTLD_UTRACE_SIG_SZ] __nonstring =
+	    RTLD_UTRACE_SIG;
 #ifdef __CHERI_PURE_CAPABILITY__
 	static const char mrs_utrace_sig[MRS_UTRACE_SIG_SZ] = MRS_UTRACE_SIG;
-	static const char c18n_utrace_sig[C18N_UTRACE_SIG_SZ] = C18N_UTRACE_SIG;
+	static const char c18n_utrace_sig[C18N_UTRACE_SIG_SZ] __nonstring =
+	    C18N_UTRACE_SIG;
 
 	if (len == sizeof(struct utrace_mrs) && bcmp(p, mrs_utrace_sig,
 	    sizeof(mrs_utrace_sig)) == 0)
