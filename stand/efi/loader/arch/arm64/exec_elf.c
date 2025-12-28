@@ -43,8 +43,8 @@ static int __elfN(exec)(struct preloaded_file *amp);
 static int __elfN(obj_exec)(struct preloaded_file *amp);
 
 struct file_format __elfN(arm64) = {
-	__elfN(loadfile),
-	__elfN(exec)
+	.l_load = __elfN(loadfile),
+	.l_exec = __elfN(exec)
 };
 
 static int
