@@ -80,6 +80,7 @@ StartElement(void *userData, const char *name, const char **attr)
 	struct mystate *mt;
 	void *id;
 	void *ref;
+	uintmax_t umax;
 	int i;
 
 	mt = userData;
@@ -89,10 +90,12 @@ StartElement(void *userData, const char *name, const char **attr)
 	ref = NULL;
 	for (i = 0; attr[i] != NULL; i += 2) {
 		if (!strcmp(attr[i], "id")) {
-			id = (void *)(uintptr_t)strtoul(attr[i + 1], NULL, 0);
+			umax = strtoumax(attr[i + 1], NULL, 0);
+			id = (void *)(uintptr_t)umax;
 			mt->nident++;
 		} else if (!strcmp(attr[i], "ref")) {
-			ref = (void *)(uintptr_t)strtoul(attr[i + 1], NULL, 0);
+			umax = strtoumax(attr[i + 1], NULL, 0);
+			ref = (void *)(uintptr_t)umax;
 		} else
 			printf("%*.*s[%s = %s]\n",
 			    mt->level + 1, mt->level + 1, "",
