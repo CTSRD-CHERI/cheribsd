@@ -698,8 +698,8 @@ __elfN(map_partial)(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 		if (sf == NULL)
 			return (KERN_FAILURE);
 		off = offset - trunc_page(offset);
-		error = copyout((void *)(sf_buf_kva(sf) + off),
-		    (void *)start, (ptraddr_t)end - (ptraddr_t)start);
+		error = copyout((void *)(sf_buf_kva(sf) + off), (void *)start,
+		    (ptraddr_t)end - (ptraddr_t)start);
 		vm_imgact_unmap_page(sf);
 		if (error != 0)
 			return (KERN_FAILURE);
@@ -743,8 +743,7 @@ __elfN(map_insert)(const struct image_params *imgp, vm_map_t map,
 		 */
 		rv = vm_map_fixed(map, NULL, 0, start, NULL,
 		    (ptraddr_t)end - (ptraddr_t)start,
-		    prot | VM_PROT_WRITE, VM_PROT_ALL,
-		    MAP_CHECK_EXCL);
+		    prot | VM_PROT_WRITE, VM_PROT_ALL, MAP_CHECK_EXCL);
 		if (rv != KERN_SUCCESS)
 			return (rv);
 		if (object == NULL)
@@ -830,9 +829,7 @@ __elfN(load_section)(const struct image_params *imgp, vm_ooffset_t offset,
 		map_len = trunc_page(offset + filsz) - file_addr;
 	else
 		map_len = round_page(offset + filsz) - file_addr;
-#if __has_feature(capabilities)
-	map_addr = cheri_bounds_set(map_addr, map_len);
-#endif
+	map_addr = cheri_kern_bounds_set(map_addr, map_len);
 
 	if (map_len != 0) {
 		/* cow flags: don't dump readonly sections in core */
@@ -859,9 +856,7 @@ __elfN(load_section)(const struct image_params *imgp, vm_ooffset_t offset,
 	    filsz);
 	map_addr = trunc_page(vmaddr + filsz);
 	map_len = (ptraddr_t)round_page(vmaddr + memsz) - (ptraddr_t)map_addr;
-#if __has_feature(capabilities)
-	map_addr = cheri_bounds_set(map_addr, map_len);
-#endif
+	map_addr = cheri_kern_bounds_set(map_addr, map_len);
 
 	/* This had damn well better be true! */
 	if (map_len != 0) {
@@ -969,7 +964,7 @@ __elfN(load_sections)(const struct image_params *imgp, const Elf_Ehdr *hdr,
  */
 static int
 __elfN(load_file)(struct proc *p, const char *file, u_long *addr,
-	u_long *end_addr, u_long *entry)
+    u_long *end_addr, u_long *entry)
 {
 	struct {
 		struct nameidata nd;
@@ -1186,6 +1181,7 @@ __elfN(enforce_limits)(const struct image_params *imgp, const Elf_Ehdr *hdr,
 	    (uintmax_t)imgp->end_addr, (uintmax_t)imgp->et_dyn_addr));
 #endif
 	MPASS(imgp->end_addr > imgp->start_addr);
+
 	/*
 	 * Check limits.  It should be safe to check the
 	 * limits after loading the segments since we do
@@ -2004,7 +2000,7 @@ __elfN(freebsd_fixup)(uintptr_t *stack_base, struct image_params *imgp)
 		return (EFAULT);
 	*stack_base = (uintptr_t)base;
 #else
-	KASSERT(__builtin_is_aligned(*stack_base, sizeof(void *)),
+	KASSERT(__is_aligned(*stack_base, sizeof(void *)),
 	    ("CheriABI stack pointer not properly aligned"));
 #endif
 	return (0);
