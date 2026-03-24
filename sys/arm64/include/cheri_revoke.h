@@ -44,11 +44,15 @@ struct kmem_revoke_pcpu {
 	vm_paddr_t dmap_phys_base;	/* DMAP base phys addr */
 	void *shadow_cap;		/* Kernel shadow bitmap capability */
 	void *clg_fault_kstack;		/* CLG fault handler stack (DMAP cap) */
+#ifdef INVARIANTS
+	bool in_kmem_fault_handler;	/* Check nested faults */
+#endif
 };
 
 struct kmem_revoke_pcpu *kmem_revoke_md_init_pcpu0(struct pcpu *pcpup);
 struct kmem_revoke_pcpu *kmem_revoke_md_alloc_pcpu(int domain,
     struct pcpu *pcpup);
+int do_kmem_fault_revoke(struct kmem_revoke_pcpu *pcpu_state);
 #endif /* CHERI_CAPREVOKE_KERNEL */
 #endif /* _KERNEL */
 
