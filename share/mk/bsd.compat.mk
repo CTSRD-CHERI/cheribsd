@@ -209,19 +209,9 @@ LIB64CCFLAGS+=	-Werror=implicit-function-declaration
 LIB64CCFLAGS+=	-cheri-cap-table-abi=${CHERI_USE_CAP_TABLE}
 .endif
 
-.if defined(CHERI_SUBOBJECT_BOUNDS)
-# Allow per-subdirectory overrides if we know that there is maximum that works
-.if defined(CHERI_SUBOBJECT_BOUNDS_MAX)
-LIB64CCFLAGS+=	-Xclang -cheri-bounds=${CHERI_SUBOBJECT_BOUNDS_MAX}
-.else
-LIB64CCFLAGS+=	-Xclang -cheri-bounds=${CHERI_SUBOBJECT_BOUNDS}
-.endif # CHERI_SUBOBJECT_BOUNDS_MAX
-CHERI_SUBOBJECT_BOUNDS_DEBUG?=yes
-.if ${CHERI_SUBOBJECT_BOUNDS_DEBUG} == "yes"
-# If debugging is enabled, clear SW permission bit 2 when the bounds are reduced
-LIB64CCFLAGS+=	-mllvm -cheri-subobject-bounds-clear-swperm=2
-.endif # CHERI_SUBOBJECT_BOUNDS_DEBUG
-.endif # CHERI_SUBOBJECT_BOUNDS
+.include <bsd.subobject.mk>
+LIB64CCFLAGS+=	${_CHERI_SUBOBJECT_CFLAGS}
+
 .endif
 
 # -------------------------------------------------------------------
@@ -245,19 +235,9 @@ LIB64CBCFLAGS+=	-Werror=implicit-function-declaration
 LIB64CBCFLAGS+=	-cheri-cap-table-abi=${CHERI_USE_CAP_TABLE}
 .endif
 
-.if defined(CHERI_SUBOBJECT_BOUNDS)
-# Allow per-subdirectory overrides if we know that there is maximum that works
-.if defined(CHERI_SUBOBJECT_BOUNDS_MAX)
-LIB64CBCFLAGS+=	-Xclang -cheri-bounds=${CHERI_SUBOBJECT_BOUNDS_MAX}
-.else
-LIB64CBCFLAGS+=	-Xclang -cheri-bounds=${CHERI_SUBOBJECT_BOUNDS}
-.endif # CHERI_SUBOBJECT_BOUNDS_MAX
-CHERI_SUBOBJECT_BOUNDS_DEBUG?=yes
-.if ${CHERI_SUBOBJECT_BOUNDS_DEBUG} == "yes"
-# If debugging is enabled, clear SW permission bit 2 when the bounds are reduced
-LIB64CBCFLAGS+=	-mllvm -cheri-subobject-bounds-clear-swperm=2
-.endif # CHERI_SUBOBJECT_BOUNDS_DEBUG
-.endif # CHERI_SUBOBJECT_BOUNDS
+.include <bsd.subobject.mk>
+LIB64CBCFLAGS+=	${_CHERI_SUBOBJECT_CFLAGS}
+
 .endif # ${COMPAT_ARCH:Maarch64*}
 .endif # ${MK_LIB64CB} != "no"
 
