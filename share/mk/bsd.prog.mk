@@ -94,6 +94,9 @@ CXXFLAGS+= -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-cl
 .endif
 .endif
 
+.include <bsd.subobject.mk>
+CFLAGS+=	${_CHERI_SUBOBJECT_CFLAGS}
+
 # Zero used registers on return (mitigate some ROP)
 .if ${MK_ZEROREGS} != "no"
 .if ${COMPILER_FEATURES:Mzeroregs}
