@@ -166,6 +166,11 @@ const char *ld_c18n_unwind;
 static struct cheri_c18n_info *c18n_info;
 struct rtld_c18n_stats *c18n_stats;
 
+/*
+ * Token marking a compartment TCB.
+ */
+void *compart_tcb_marker = &compart_tcb_marker;
+
 /* Offset of a trampoline's slow path entry point relative to the fast path */
 extern const size_t c18n_tramp_entry_slow_offset;
 
@@ -230,6 +235,37 @@ c18n_malloc_aligned(size_t size, size_t align, size_t offset)
 
 	INC_NUM_BYTES(cheri_length_get(buf));
 	return (buf);
+}
+
+static void *
+c18n_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)
+{
+	void *ret;
+
+	ret = mmap(addr, len, prot, flags, fd, offset);
+	if (ret == MAP_FAILED) {
+		rtld_fdprintf(STDERR_FILENO,
+		    "c18n: mmap(%#p, %zu, %#x, %#x, %d, %ld) = %s\n",
+		    addr, len, prot, flags, fd, offset, rtld_strerror(errno));
+		abort();
+	}
+
+	return (ret);
+}
+
+static int
+c18n_munmap(void *addr, size_t len)
+{
+	int ret;
+
+	ret = munmap(addr, len);
+	if (ret != 0) {
+		rtld_fdprintf(STDERR_FILENO, "c18n: munmap(%#p, %zu) = %s\n",
+		    addr, len, rtld_strerror(errno));
+		abort();
+	}
+
+	return (ret);
 }
 
 /*
@@ -657,15 +693,6 @@ tramp_should_include(const Plt_Entry *plt, compart_id_t caller,
 void create_untrusted_stk(void);
 
 /*
- * A fake tcb that is passed to libthr during thread creation and destruction.
- */
-struct tcb_wrapper {
-	struct tcb header __attribute__((cheri_no_subobject_bounds));
-	struct tcb *tcb;
-	struct stk_table *table;
-};
-
-/*
  * The initial thread has no TCB wrapper and libthr skips it during garbage
  * collection. If it exits while other threads are running, leave its stack
  * table here for the next c18n_free_tcb() to free under the bind lock.
@@ -689,7 +716,9 @@ expand_stk_table(struct stk_table *old, size_t capacity)
 	capacity -= offsetof(typeof(*table), entries);
 	capacity /= sizeof(*table->entries);
 
-	table->resolver = create_untrusted_stk;
+	table->resolver = (struct stk_table_entry) {
+		.stack = create_untrusted_stk,
+	};
 	table->meta = c18n_malloc(sizeof(*table->meta) +
 	    sizeof(*table->meta->compart_stk) * capacity);
 
@@ -747,6 +776,15 @@ c18n_allocate_tcb(struct tcb *tcb)
 static void
 free_stk_table(struct stk_table *table)
 {
+#if defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+	/*
+	 * Skip freeing system libraries' TCB because it is the canonical TCB
+	 * whose lifetime is managed by libthr.
+	 */
+	for (size_t i = SYSLIB_COMPART_ID + 1; i < table->meta->capacity; ++i)
+		free_compart_tls(table->meta->compart_stk[i].ctcb);
+#endif
+
 	c18n_free(table->meta);
 	c18n_free(table);
 }
@@ -781,11 +819,8 @@ create_stk(size_t size)
 {
 	char *stk;
 
-	stk = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_STACK, -1, 0);
-	if (stk == MAP_FAILED)
-		rtld_fatal("mmap failed");
+	stk = c18n_mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_STACK, -1, 0);
 	(void)msetname(stk, size, "rtld:c18n_stack");
-
 	return (stk + size);
 }
 
@@ -815,7 +850,7 @@ pop_dummy_rtld_trusted_frame(struct trusted_frame *tf)
 }
 
 static void
-init_stk_table(struct stk_table *table)
+init_stk_table(struct stk_table *table, struct tcb *tcb)
 {
 	char *sp;
 	size_t size;
@@ -862,7 +897,10 @@ init_stk_table(struct stk_table *table)
 		.size = size,
 		.begin = sp
 	};
-	table->entries[RTLD_COMPART_ID].stack = sp + size;
+	table->entries[RTLD_COMPART_ID] = (struct stk_table_entry) {
+		.stack = sp + size,
+		.tcb = tcb
+	};
 
 	/*
 	 * Push a dummy trusted frame indicating that the 'root' compartment is
@@ -878,11 +916,13 @@ init_stk_table(struct stk_table *table)
 
 #define	C18N_STACK_SIZE		(4 * 1024 * 1024)
 
-static void *
+static struct stk_table_entry
 get_or_create_untrusted_stk(compart_id_t cid, struct stk_table **tablep)
 {
 	char *stk;
 	size_t size;
+	struct tcb *tcb;
+	struct stk_table_entry ret;
 	RtldLockState lockstate;
 	struct stk_table *table = *tablep;
 
@@ -898,29 +938,48 @@ get_or_create_untrusted_stk(compart_id_t cid, struct stk_table **tablep)
 		*tablep = table = expand_stk_table(table, comparts.size);
 		lock_release(rtld_bind_lock, &lockstate);
 	} else if (table->meta->compart_stk[cid].size > 0)
-		return (table->entries[cid].stack);
+		return (table->entries[cid]);
 
 	size = C18N_STACK_SIZE;
 	stk = create_stk(size);
 
 	table->meta->compart_stk[cid] = (struct stk_table_stk_info) {
 		.size = size,
-		.begin = stk - size
+		.begin = stk - size,
 	};
-	table->entries[cid].stack = cheri_perms_clear(stk, CHERI_PERM_SW_VMEM);
+
+	tcb = table->entries[RTLD_COMPART_ID].tcb;
+#if defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+	/*
+	 * System libraries directly use the canonical TCB to avoid taking a
+	 * lock, which causes infinite recursion when calling into libthr.
+	 */
+	if (cid > SYSLIB_COMPART_ID) {
+		wlock_acquire(rtld_bind_lock, &lockstate);
+		tcb = allocate_compart_tls(cid,
+		    &table->meta->compart_stk[cid].ctcb,
+		    TLS_TCB_SIZE, TLS_TCB_ALIGN, &lockstate);
+		lock_release(rtld_bind_lock, &lockstate);
+	}
+#endif
+
+	ret = table->entries[cid] = (struct stk_table_entry) {
+		.stack = cheri_perms_clear(stk, CHERI_PERM_SW_VMEM),
+		.tcb = tcb
+	};
 
 	atomic_fetch_add_explicit(&c18n_stats->rcs_ustack, 1,
 	    memory_order_relaxed);
 
-	return (stk);
+	return (ret);
 }
 
-void *resolve_untrusted_stk_impl(stk_table_index);
+struct stk_table_entry resolve_untrusted_stk_impl(stk_table_index);
 
-void *
+struct stk_table_entry
 resolve_untrusted_stk_impl(stk_table_index index)
 {
-	void *stk;
+	struct stk_table_entry ret;
 	sigset_t nset, oset;
 	struct stk_table *table;
 	struct trusted_frame *tf;
@@ -939,13 +998,13 @@ resolve_untrusted_stk_impl(stk_table_index index)
 	sigprocmask(SIG_SETMASK, &nset, &oset);
 
 	table = get_stk_table();
-	stk = get_or_create_untrusted_stk(index_to_cid(index), &table);
+	ret = get_or_create_untrusted_stk(index_to_cid(index), &table);
 
 	sigprocmask(SIG_SETMASK, &oset, NULL);
 
 	tf = pop_dummy_rtld_trusted_frame(tf);
 
-	return (stk);
+	return (ret);
 }
 
 /*
@@ -1153,10 +1212,8 @@ tramp_pg_new(struct tramp_pg *next)
 	size_t capacity = tramp_pg_size;
 	struct tramp_pg *pg;
 
-	pg = mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON,
-	    -1, 0);
-	if (pg == MAP_FAILED)
-		rtld_fatal("mmap failed");
+	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
+	    MAP_ANON, -1, 0);
 	(void)msetname(pg, capacity, "rtld:c18n_tramp");
 	SLIST_NEXT(pg, link) = next;
 	atomic_store_explicit(&pg->size, 0, memory_order_relaxed);
@@ -1755,6 +1812,7 @@ make_restricted(void *fptr)
 	return (cheri_sentry_create(fptr));
 }
 
+/* Called before loading objects */
 void
 c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 {
@@ -1781,10 +1839,8 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 			    rtld_strerror(errno));
 	}
 
-	c18n_stats = mmap(NULL, sizeof(*c18n_stats), PROT_READ | PROT_WRITE,
-	    fd == -1 ? MAP_ANON : MAP_SHARED, fd, 0);
-	if (c18n_stats == MAP_FAILED)
-		rtld_fatal("c18n: Cannot mmap file (%s)", rtld_strerror(errno));
+	c18n_stats = c18n_mmap(NULL, sizeof(*c18n_stats),
+	    PROT_READ | PROT_WRITE, fd == -1 ? MAP_ANON : MAP_SHARED, fd, 0);
 	(void)msetname(c18n_stats, sizeof(*c18n_stats), "rtld:c18n_stats");
 	atomic_store_explicit(&c18n_stats->version, RTLD_C18N_STATS_VERSION,
 	    memory_order_release);
@@ -1835,6 +1891,7 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
  */
 #define	MAX_TRAMP_PG_SIZE		(4 * 1024 * 1024)
 
+/* Called before relocations */
 void
 c18n_init2(Obj_Entry *obj_rtld)
 {
@@ -1855,12 +1912,6 @@ c18n_init2(Obj_Entry *obj_rtld)
 
 	sealer_trusted_stk = cheri_bounds_set_exact(sealer, 1);
 	sealer += 1;
-
-	/*
-	 * All libraries have been loaded. Create and initialise a stack lookup
-	 * table with the same size as the number of compartments.
-	 */
-	init_stk_table(expand_stk_table(NULL, comparts.size));
 
 	/*
 	 * Create a trampoline table with 2^9 = 512 entries.
@@ -1911,6 +1962,9 @@ c18n_init2(Obj_Entry *obj_rtld)
 		}
 	});
 
+#if defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+	tls_get_addr_common_fptr = tls_get_addr_compart;
+#endif
 	tls_get_addr_common_fptr = tramp_intern(NULL, RTLD_COMPART_ID,
 	    &(struct tramp_data) {
 		.target = tls_get_addr_common_fptr,
@@ -1932,6 +1986,17 @@ c18n_init2(Obj_Entry *obj_rtld)
 		}
 	});
 #endif
+}
+
+/* Called before init functions */
+void
+c18n_init3(void)
+{
+	/*
+	 * All libraries have been loaded. Create and initialise a stack lookup
+	 * table with the same size as the number of compartments.
+	 */
+	init_stk_table(expand_stk_table(NULL, comparts.size), _tcb_get());
 }
 
 /*
@@ -1973,7 +2038,7 @@ _rtld_thread_start(struct pthread *curthread)
 		_tcb_set(tcb);
 
 		table = cheri_unseal(wrap->table, sealer_tcb);
-		init_stk_table(table);
+		init_stk_table(table, tcb);
 	}
 
 	thr_thread_start(curthread);
@@ -2015,9 +2080,6 @@ _rtld_thr_exit(long *state)
 	 */
 	i = RTLD_COMPART_ID;
 	table->meta->compart_stk[i] = (struct stk_table_stk_info) {};
-	table->entries[i] = (struct stk_table_entry) {
-		.stack = create_untrusted_stk,
-	};
 
 	/*
 	 * Unmap each compartment's stack.
@@ -2034,29 +2096,16 @@ _rtld_thr_exit(long *state)
 			    comparts.data[i].name, data->begin);
 			abort();
 		}
-		if (munmap(data->begin, data->size) != 0) {
-			rtld_fdprintf(STDERR_FILENO,
-			    "c18n: munmap(%#p, %zu) failed\n",
-			    data->begin, data->size);
-			abort();
-		}
-		*data = (struct stk_table_stk_info) {};
-		table->entries[i] = (struct stk_table_entry) {
-			.stack = create_untrusted_stk,
-		};
+		c18n_munmap(data->begin, data->size);
+		atomic_fetch_sub_explicit(&c18n_stats->rcs_ustack, 1,
+		    memory_order_relaxed);
 	}
 
 	/*
 	 * Unmap the trusted stack.
 	 */
 	data = &table->meta->trusted_stk;
-	if (munmap(data->begin, data->size) != 0) {
-		rtld_fdprintf(STDERR_FILENO,
-		    "c18n: munmap(%#p, %zu) failed\n",
-		    data->begin, data->size);
-		abort();
-	}
-	*data = (struct stk_table_stk_info) {};
+	c18n_munmap(data->begin, data->size);
 
 	if (table->meta->wrap != NULL)
 		/*
@@ -2066,7 +2115,11 @@ _rtld_thr_exit(long *state)
 	else {
 		table = atomic_exchange_explicit(&dead_init_stk_table, table,
 		    memory_order_release);
-		rtld_require(table == NULL, "c18n: Unexpected initial table");
+		if (table != NULL) {
+			rtld_fdprintf(STDERR_FILENO,
+			    "c18n: Unexpected initial table\n");
+			abort();
+		}
 	}
 
 out:
@@ -2113,16 +2166,18 @@ _rtld_sighandler_init(__siginfohandler_t *handler)
 
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 void _rtld_sighandler_impl(int, siginfo_t *, ucontext_t *, void *,
-    struct sigframe *);
+    struct tcb *, struct sigframe *);
 
 void
 _rtld_sighandler_impl(int sig, siginfo_t *info, ucontext_t *ucp, void *nsp,
-    struct sigframe *sf)
+    struct tcb *tcb, struct sigframe *sf)
 #else
-void _rtld_sighandler_impl(int, siginfo_t *, ucontext_t *, void *);
+void _rtld_sighandler_impl(int, siginfo_t *, ucontext_t *, void *,
+    struct tcb *);
 
 void
-_rtld_sighandler_impl(int sig, siginfo_t *info, ucontext_t *ucp, void *nsp)
+_rtld_sighandler_impl(int sig, siginfo_t *info, ucontext_t *ucp, void *nsp,
+    struct tcb *tcb)
 #endif
 {
 	struct stk_table *table;
@@ -2303,6 +2358,7 @@ found:
 #ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	set_untrusted_stk(ntf->state.sp);
 #endif
+	_tcb_set(tcb);
 }
 
 void
@@ -2351,7 +2407,7 @@ _rtld_siginvoke(int sig, siginfo_t *info, ucontext_t *ucp,
 	 * Get the stack of the signal handler's compartment.
 	 */
 	table = get_stk_table();
-	osp = get_or_create_untrusted_stk(callee, &table);
+	osp = get_or_create_untrusted_stk(callee, &table).stack;
 	nsp = osp - 1;
 	*nsp = (struct sigframe) {
 		.sf_si = *info,
