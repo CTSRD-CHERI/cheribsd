@@ -45,14 +45,16 @@
 #define	TRUSTED_STACK		rddc_el0
 #define	UNTRUSTED_STACK		csp
 #define	STACK_TABLE		rctpidr_el0
+#define	TCB			ctpidr_el0
 #else
 #define	TRUSTED_STACK		ddc
 #define	UNTRUSTED_STACK		rcsp_el0
 #define	STACK_TABLE		ctpidr_el0
+#define	TCB			rctpidr_el0
 #endif
 #define	STACK_TABLE_N		17
 #define	STACK_TABLE_C		__CONCAT(c, STACK_TABLE_N)
-#define	STACK_TABLE_RTLD	32
+#define	STACK_TABLE_RTLD	48
 
 #ifdef IN_ASM
 
@@ -72,9 +74,17 @@
 #endif
 .endmacro
 
-.macro	get_rtld_stk		reg
+.macro	get_rtld_stk_tcb	reg1, reg2
 	mrs	STACK_TABLE_C, STACK_TABLE
-	ldr	\reg, [STACK_TABLE_C, #STACK_TABLE_RTLD]
+	ldp	\reg1, \reg2, [STACK_TABLE_C, #STACK_TABLE_RTLD]
+.endmacro
+
+.macro	get_tcb			reg
+	mrs	\reg, TCB
+.endmacro
+
+.macro	set_tcb			reg
+	msr	TCB, \reg
 .endmacro
 
 #else
