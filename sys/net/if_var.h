@@ -772,7 +772,6 @@ struct ifreq64 {
 	} ifr_ifru;
 };
 #if !__has_feature(capabilities)
-#ifndef __CHERI__
 _Static_assert(sizeof(struct ifreq_buffer) == sizeof(struct ifreq_buffer64),
     "struct ifreq_buffer64 out of sync");
 _Static_assert(sizeof(struct ifreq) == sizeof(struct ifreq64),
@@ -781,7 +780,7 @@ _Static_assert(sizeof(struct ifreq) == sizeof(struct ifreq64),
 #endif /* !COMPAT_FREEBSD64 */
 
 /* Helper macros for struct ifreq ioctls */
-#if defined(COMPAT_FREEBSD64) && defined(__CHERI__)
+#if defined(COMPAT_FREEBSD64) && __has_feature(capabilities)
 #define	IFREQ64(cmd)	_IOC_NEWTYPE((cmd), struct ifreq64)
 #define	CASE_IOC_IFREQ(cmd)					\
     (cmd):							\
