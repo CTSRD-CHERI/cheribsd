@@ -141,7 +141,12 @@ struct mfi_ioc_aen {
 #define MFI_CMD32	_IOC_NEWTYPE(MFI_CMD, struct mfi_ioc_packet32)
 #endif
 #ifdef COMPAT_FREEBSD64
+#ifdef __CHERI__
 #define MFI_CMD64	_IOC_NEWTYPE(MFI_CMD, struct mfi_ioc_packet64)
+#else
+_Static_assert(sizeof(struct mfi_ioc_packet) == sizeof(struct mfi_ioc_packet64),
+    "struct mfi_ioc_packet64 out of sync");
+#endif
 #endif
 #define MFI_SET_AEN	_IOW('M', 3, struct mfi_ioc_aen)
 
@@ -211,7 +216,12 @@ struct mfi_ioc_passthru64 {
 #define MFIIO_PASSTHRU32	_IOC_NEWTYPE(MFIIO_PASSTHRU, struct mfi_ioc_passthru32)
 #endif
 #ifdef COMPAT_FREEBSD64
+#ifdef __CHERI__
 #define MFIIO_PASSTHRU64	_IOC_NEWTYPE(MFIIO_PASSTHRU, struct mfi_ioc_passthru64)
+#else
+_Static_assert(sizeof(struct mfi_ioc_passthru) == sizeof(struct mfi_ioc_passthru64),
+    "struct mfi_ioc_passthru64 out of sync");
+#endif
 #endif
 
 struct mfi_linux_ioc_aen {
