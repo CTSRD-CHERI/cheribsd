@@ -396,8 +396,14 @@ struct usb_read_dir64 {
 	uint32_t urd_startentry;
 	uint32_t urd_maxlen;
 };
+
+#ifdef __CHERI__
 #define	USB_READ_DIR64 \
     _IOC_NEWTYPE(USB_READ_DIR, struct usb_read_dir64)
+#else
+_Static_assert(sizeof(struct usb_read_dir) == sizeof(struct usb_read_dir64),
+    "struct usb_read_dir64 out of sync");
+#endif
 
 struct usb_ctl_request64 {
 	uint64_t ucr_data;
@@ -406,8 +412,14 @@ struct usb_ctl_request64 {
 	uint8_t ucr_addr;
 	struct usb_device_request ucr_request;
 };
+
+#ifdef __CHERI__
 #define	USB_REQUEST64		_IOC_NEWTYPE(USB_REQUEST, struct usb_ctl_request64)
 #define	USB_DO_REQUEST64	_IOC_NEWTYPE(USB_DO_REQUEST, struct usb_ctl_request64)
+#else
+_Static_assert(sizeof(struct usb_ctl_request) == sizeof(struct usb_ctl_request64),
+    "struct usb_ctl_request64 out of sync");
+#endif
 
 struct usb_gen_descriptor64 {
 	uint64_t ugd_data;	/* void * */
@@ -424,6 +436,7 @@ struct usb_gen_descriptor64 {
 	uint8_t	reserved[8];
 };
 
+#ifdef __CHERI__
 #define	USB_GET_REPORT_DESC64 \
     _IOC_NEWTYPE(USB_GET_REPORT_DESC, struct usb_gen_descriptor64)
 #define	USB_GET_REPORT64 \
@@ -436,6 +449,10 @@ struct usb_gen_descriptor64 {
     _IOC_NEWTYPE(USB_GET_STRING_DESC, struct usb_gen_descriptor64)
 #define	USB_GET_IFACE_DRIVER64 \
     _IOC_NEWTYPE(USB_GET_IFACE_DRIVER, struct usb_gen_descriptor64)
+#else
+_Static_assert(sizeof(struct usb_gen_descriptor) == sizeof(struct usb_gen_descriptor64),
+    "struct usb_gen_descriptor64 out of sync");
+#endif
 
 void	usb_gen_descriptor_from64(struct usb_gen_descriptor *ugd,
     const struct usb_gen_descriptor64 *ugd64);
@@ -458,7 +475,14 @@ struct usb_fs_init64 {
 	uint8_t	ep_index_max;
 };
 
+#ifdef __CHERI__
 #define	USB_FS_INIT64	_IOC_NEWTYPE(USB_FS_INIT, struct usb_fs_init64)
+#else
+_Static_assert(sizeof(struct usb_fs_endpoint) == sizeof(struct usb_fs_endpoint64),
+    "struct usb_fs_endpoint64 out of sync");
+_Static_assert(sizeof(struct usb_fs_init) == sizeof(struct usb_fs_init64),
+    "struct usb_fs_init64 out of sync");
+#endif
 
 #endif	/* COMPAT_FREEBSD64 */
 #endif	/* _KERNEL */
