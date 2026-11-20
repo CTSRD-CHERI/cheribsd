@@ -89,3 +89,6 @@ MODULE_DEPEND(dtraceall, systrace_freebsd32, 1, 1, 1);
 MODULE_DEPEND(dtraceall, systrace_freebsd64, 1, 1, 1);
 #endif
 MODULE_DEPEND(dtraceall, profile, 1, 1, 1);
+#ifdef CHERI_COMPARTMENTALIZE_KERNEL
+MODULE_DEPEND(dtraceall, cbt, 1, 1, 1);
+#endif
