@@ -931,7 +931,9 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 #ifdef C18N_EXPERIMENTAL_POLICY_SUPPORT
 	ld_c18n_policy = ld_get_env_var(LD_C18N_POLICY);
 #endif
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 	ld_c18n_sig = ld_get_env_var(LD_C18N_SIG);
+#endif
 	ld_c18n_unwind = ld_get_env_var(LD_C18N_UNWIND);
 	/*
 	 * DISABLE takes precedence over ENABLE.
@@ -957,7 +959,10 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 #ifdef C18N_EXPERIMENTAL_POLICY_SUPPORT
 	    || ld_c18n_policy
 #endif
-	    || ld_c18n_sig || ld_c18n_unwind
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
+	    || ld_c18n_sig
+#endif
+	    || ld_c18n_unwind
 #endif
 	    ;
 	if (!ld_tracing)
@@ -1821,11 +1826,13 @@ digest_dynamic1(Obj_Entry *obj, int early, const Elf_Dyn **dyn_rpath,
 #endif
 
 #ifdef CHERI_LIB_C18N
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 		case DT_CHERI_C18N_SIG:
 			if (ld_c18n_sig != NULL)
 				obj->sigtab = (const struct func_sig *)
 				    (obj->relocbase + dynp->d_un.d_ptr);
 			break;
+#endif
 
 		case DT_C18N_STRTAB:
 			obj->c18nstrtab = (const char *)(obj->relocbase +

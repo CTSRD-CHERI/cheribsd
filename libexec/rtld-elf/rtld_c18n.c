@@ -156,8 +156,10 @@ const char *ld_c18n_utrace;
 const char *ld_c18n_policy;
 #endif
 
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 /* Read the .c18n.signature ELF section */
 const char *ld_c18n_sig;
+#endif
 
 /* Expose tagged frame pointers to trusted frames */
 const char *ld_c18n_unwind;
@@ -1383,7 +1385,7 @@ func_sig_equal(struct func_sig lhs, struct func_sig rhs)
 }
 
 static void
-tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
+tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj __unused,
     const struct tramp_data *data)
 {
 	struct func_sig sig;
@@ -1618,6 +1620,7 @@ end:
 	return (tramp_entry);
 }
 
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 struct func_sig
 sigtab_get(const Obj_Entry *obj, unsigned long symnum)
 {
@@ -1633,6 +1636,7 @@ sigtab_get(const Obj_Entry *obj, unsigned long symnum)
 
 	return (obj->sigtab[symnum]);
 }
+#endif
 
 struct tramp_header *
 tramp_get_header(const void *data)
