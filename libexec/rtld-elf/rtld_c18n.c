@@ -1185,15 +1185,17 @@ dl_c18n_pop_trusted_stack(struct dl_c18n_compart_state *state, void *tfs)
  */
 struct tramp_pg {
 	SLIST_ENTRY(tramp_pg) link;
-	_Atomic(size_t) size;
+	struct tramp_pg *obj_next;
+	size_t size;
 	size_t capacity;
 	_Alignas(_Alignof(void *)) char trampolines[];
 };
 
+static struct tramp_pg *tramp_pgs;
 static size_t tramp_pg_size;
 
 static struct tramp_pg *
-tramp_pg_new(struct tramp_pg *next)
+tramp_pg_new(Obj_Entry *obj)
 {
 	size_t capacity = tramp_pg_size;
 	struct tramp_pg *pg;
@@ -1201,9 +1203,12 @@ tramp_pg_new(struct tramp_pg *next)
 	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
 	    MAP_ANON | MAP_ALIGNED_SUPER, -1, 0);
 	(void)msetname(pg, capacity, "rtld:c18n:tramp");
-	SLIST_NEXT(pg, link) = next;
-	atomic_store_explicit(&pg->size, 0, memory_order_relaxed);
+	pg->size = 0;
 	pg->capacity = capacity - offsetof(typeof(*pg), trampolines);
+	pg->obj_next = obj->c18n_tramp_pages;
+	obj->c18n_tramp_pages = pg;
+	SLIST_NEXT(pg, link) = tramp_pgs;
+	tramp_pgs = pg;
 
 	atomic_fetch_add_explicit(&c18n_stats->rcs_tramp_page, 1,
 	    memory_order_relaxed);
@@ -1215,20 +1220,16 @@ static void *
 tramp_pg_push(struct tramp_pg *pg, size_t len)
 {
 	char *tramp;
-	size_t n_size;
-	size_t size = atomic_load_explicit(&pg->size, memory_order_relaxed);
+	size_t size;
 
-	do {
-		tramp = roundup2(pg->trampolines + size,
-		    _Alignof(struct tramp_header));
-		n_size = tramp + len - pg->trampolines;
-		if (n_size > pg->capacity)
-			return (NULL);
-	} while (!atomic_compare_exchange_weak_explicit(&pg->size,
-	    /*
-	     * Relaxed ordering is sufficient because there are no side-effects.
-	     */
-	    &size, n_size, memory_order_relaxed, memory_order_relaxed));
+	if (pg == NULL)
+		return (NULL);
+	tramp = roundup2(pg->trampolines + pg->size,
+	    _Alignof(struct tramp_header));
+	size = tramp + len - pg->trampolines;
+	if (size > pg->capacity)
+		return (NULL);
+	pg->size = size;
 
 	tramp = cheri_bounds_set_exact(tramp, len);
 	assert(cheri_tag_get(tramp));
@@ -1241,13 +1242,6 @@ static struct {
 	size_t capacity;
 	struct tramp_header **buckets;
 } tramp_table;
-
-static struct {
-	_Alignas(CACHE_LINE_SIZE) _Atomic(struct tramp_pg *) head;
-	_Alignas(CACHE_LINE_SIZE) atomic_flag lock;
-} tramp_pgs = {
-	.lock = ATOMIC_FLAG_INIT
-};
 
 /* Public domain. Taken from https://github.com/skeeto/hash-prospector */
 static uint32_t
@@ -1350,44 +1344,25 @@ tramp_hook_impl(int event, const struct tramp_header *hdr,
 		getpid();
 }
 
-#define	C18N_MAX_TRAMP_SIZE	768
-
 static struct tramp_header *
-tramp_pgs_append(const struct tramp_data *data)
+tramp_pgs_alloc(Obj_Entry *obj, const char buf[], const char *bufp, size_t len)
 {
-	size_t len;
-	/* A capability-aligned buffer large enough to hold a trampoline */
-	_Alignas(_Alignof(struct tramp_header)) char buf[C18N_MAX_TRAMP_SIZE];
-	struct tramp_header *header;
-	char *bufp = buf;
-
 	char *tramp;
 	struct tramp_pg *pg;
+	struct tramp_header *header;
 
-	/* Fill a temporary buffer with the trampoline and obtain its length */
-	len = tramp_compile(&bufp, data);
-
-	pg = atomic_load_explicit(&tramp_pgs.head, memory_order_acquire);
+	pg = obj->c18n_tramp_pages;
 	tramp = tramp_pg_push(pg, len);
 	if (tramp == NULL) {
-		while (atomic_flag_test_and_set_explicit(&tramp_pgs.lock,
-		    memory_order_acquire));
-		pg = atomic_load_explicit(&tramp_pgs.head,
-		    memory_order_relaxed);
+		pg = tramp_pg_new(obj);
 		tramp = tramp_pg_push(pg, len);
-		if (tramp == NULL) {
-			pg = tramp_pg_new(pg);
-			tramp = tramp_pg_push(pg, len);
-			atomic_store_explicit(&tramp_pgs.head, pg,
-			    memory_order_release);
-		}
-		atomic_flag_clear_explicit(&tramp_pgs.lock,
-		    memory_order_release);
 	}
 	assert(cheri_tag_get(tramp));
 
 	memcpy(tramp, buf, len);
 	header = (struct tramp_header *)(tramp + (bufp - buf));
+	header->obj_next = obj->c18n_tramp_headers;
+	obj->c18n_tramp_headers = header;
 
 	/*
 	 * Ensure i- and d-cache coherency after writing executable code. The
@@ -1452,16 +1427,24 @@ tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
 	    symname(found->defobj, found->symnum), found_target, data->target);
 }
 
+#define	C18N_MAX_TRAMP_SIZE	768
+
 static struct tramp_header *
 tramp_create(const struct tramp_data *data)
 {
 	struct tramp_data newdata = *data;
+	/* A capability-aligned buffer large enough to hold a trampoline */
+	_Alignas(_Alignof(struct tramp_header)) char buf[C18N_MAX_TRAMP_SIZE];
+	char *bufp = buf;
+	size_t len;
 
 	if (!newdata.sig.valid && newdata.def != NULL)
 		newdata.sig = sigtab_get(newdata.defobj,
 		    newdata.def - newdata.defobj->symtab);
 
-	return (tramp_pgs_append(&newdata));
+	len = tramp_compile(&bufp, &newdata);
+	return (tramp_pgs_alloc(__DECONST(Obj_Entry *, data->defobj), buf, bufp,
+	    len));
 }
 
 static void *
@@ -1580,8 +1563,9 @@ sigtab_get(const Obj_Entry *obj, unsigned long symnum)
 struct tramp_header *
 tramp_get_header(const void *data)
 {
-	struct tramp_header *ret;
+	struct tramp_header *header = NULL, *ret;
 	struct tramp_pg *page;
+	RtldLockState lockstate;
 
 	if (!cheri_tag_get(data) || !cheri_is_sealed(data) ||
 	    cheri_type_get(data) != CHERI_OTYPE_SENTRY ||
@@ -1608,9 +1592,8 @@ tramp_get_header(const void *data)
 	if (ld_c18n_no_fast_path != NULL)
 		data = (const char *)data - c18n_tramp_entry_slow_offset;
 	data = __containerof(data, struct tramp_header, entry);
-
-	for (page = atomic_load_explicit(&tramp_pgs.head, memory_order_acquire);
-	    page != NULL; page = SLIST_NEXT(page, link)) {
+	rlock_acquire(rtld_tramp_lock, &lockstate);
+	for (page = tramp_pgs; page != NULL; page = SLIST_NEXT(page, link)) {
 		ret = cheri_cap_build(page, (uintptr_t)data);
 		if (!cheri_tag_get(ret))
 			continue;
@@ -1625,16 +1608,11 @@ tramp_get_header(const void *data)
 			 * the `defobj` field is tagged, then it must point to
 			 * the actual trampoline header.
 			 */
-			return (ret);
-		else {
-			rtld_fdprintf(STDERR_FILENO,
-			    "c18n: Cannot get header for trampoline %#p\n",
-			    ret);
-			break;
-		}
+			header = ret;
+		break;
 	}
-
-	return (NULL);
+	lock_release(rtld_tramp_lock, &lockstate);
+	return (header);
 }
 
 uintptr_t dl_c18n_get_trampoline_target(const void *);
@@ -1792,8 +1770,6 @@ c18n_init2(Obj_Entry *obj_rtld)
 		}
 	}
 	assert(tramp_pg_size > 0);
-	atomic_store_explicit(&tramp_pgs.head, tramp_pg_new(NULL),
-	    memory_order_relaxed);
 
 	/*
 	 * Turn function pointers to be inserted into objects' GOTs into

@@ -253,6 +253,7 @@ struct tramp_header {
 	 */
 	_Atomic(void *) target;
 	struct tramp_header *bucket_next;
+	struct tramp_header *obj_next;
 	/*
 	 * INVARIANT: This field must be the last tagged member of the
 	 * trampoline. Trampoline reflection relies on this to locate the

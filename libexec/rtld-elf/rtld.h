@@ -354,6 +354,8 @@ typedef struct Struct_Obj_Entry {
     int vernum;			/* Number of entries in vertab */
 
 #ifdef CHERI_LIB_C18N
+    struct tramp_pg *c18n_tramp_pages;
+    struct tramp_header *c18n_tramp_headers;
     const char *soname;
     uint16_t default_compart_id;
     const struct func_sig *sigtab;
