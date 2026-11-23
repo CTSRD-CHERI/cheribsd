@@ -1198,10 +1198,8 @@ tramp_pg_new(struct tramp_pg *next)
 	size_t capacity = tramp_pg_size;
 	struct tramp_pg *pg;
 
-	pg = mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON,
-	    -1, 0);
-	if (pg == MAP_FAILED)
-		rtld_fatal("mmap failed");
+	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
+	    MAP_ANON | MAP_ALIGNED_SUPER, -1, 0);
 	(void)msetname(pg, capacity, "rtld:c18n:tramp");
 	SLIST_NEXT(pg, link) = next;
 	atomic_store_explicit(&pg->size, 0, memory_order_relaxed);
@@ -1238,17 +1236,10 @@ tramp_pg_push(struct tramp_pg *pg, size_t len)
 	return (tramp);
 }
 
-typedef int32_t slot_idx_t;
-
 static struct {
-	_Alignas(CACHE_LINE_SIZE) _Atomic(slot_idx_t) size;
-	int exp;
-	struct tramp_header **data;
-	struct tramp_map_kv {
-		_Atomic(ptraddr_t) key;
-		_Atomic(slot_idx_t) index;
-	} *map;
-	_Alignas(CACHE_LINE_SIZE) _Atomic(slot_idx_t) writers;
+	size_t size;
+	size_t capacity;
+	struct tramp_header **buckets;
 } tramp_table;
 
 static struct {
@@ -1257,40 +1248,6 @@ static struct {
 } tramp_pgs = {
 	.lock = ATOMIC_FLAG_INIT
 };
-
-static slot_idx_t
-tramp_table_max_load(int exp)
-{
-	/* MAX_LOAD is 37.5% of capacity. */
-	return (3 << (exp - 3));
-}
-
-static void
-expand_tramp_table(int exp)
-{
-	/*
-	 * The lower bound ensures that the maximum load can be calculated
-	 * without underflow. The upper bound ensures that the hash function
-	 * does not underflow.
-	 */
-	assert(3 <= exp && exp <= 31);
-
-	c18n_free(tramp_table.map);
-
-	tramp_table.exp = exp;
-	/*
-	 * The data array only needs to be as large as the maximum load.
-	 */
-	tramp_table.data = c18n_realloc(tramp_table.data,
-	    sizeof(*tramp_table.data) * tramp_table_max_load(exp));
-	tramp_table.map = c18n_malloc(sizeof(*tramp_table.map) << exp);
-
-	for (size_t i = 0; i < (1 << exp); ++i)
-		tramp_table.map[i] = (struct tramp_map_kv) {
-			.key = 0,
-			.index = -1
-		};
-}
 
 /* Public domain. Taken from https://github.com/skeeto/hash-prospector */
 static uint32_t
@@ -1306,44 +1263,54 @@ hash_pointer(ptraddr_t key)
 	return (x);
 }
 
-static slot_idx_t
-next_slot(slot_idx_t slot, uint32_t hash, int exp)
+static ptraddr_t
+tramp_header_key(const struct tramp_header *header)
 {
-	uint32_t step, mask;
+	return ((ptraddr_t)atomic_load_explicit(&header->target,
+	    memory_order_relaxed));
+}
 
-	step = (hash >> (32 - exp)) | 1;
-	mask = (1 << exp) - 1;
-	return ((slot + step) & mask);
+static struct tramp_header *
+tramp_table_find(ptraddr_t target, uint32_t hash)
+{
+	struct tramp_header *header;
+
+	for (header = tramp_table.buckets[hash & (tramp_table.capacity - 1)];
+	    header != NULL; header = header->bucket_next) {
+		if (tramp_header_key(header) == target)
+			break;
+	}
+	return (header);
 }
 
 /* Must be called with exclusive access to the table */
 static void
-resize_table(int exp)
+resize_table(size_t capacity)
 {
-	ptraddr_t key;
-	uint32_t hash;
-	slot_idx_t size, slot;
+	struct tramp_header **buckets, *header, *next;
+	size_t map_size, slot;
 
-	expand_tramp_table(exp);
-
-	size = atomic_load_explicit(&tramp_table.size, memory_order_relaxed);
-
-	for (slot_idx_t idx = 0; idx < size; ++idx) {
-		key = (ptraddr_t)atomic_load_explicit(
-		    &tramp_table.data[idx]->target, memory_order_relaxed);
-		hash = hash_pointer(key);
-		slot = hash;
-
-		do {
-			slot = next_slot(slot, hash, exp);
-		} while (atomic_load_explicit(&tramp_table.map[slot].key,
-		    memory_order_relaxed) != 0);
-
-		atomic_store_explicit(&tramp_table.map[slot].key, key,
-		    memory_order_relaxed);
-		atomic_store_explicit(&tramp_table.map[slot].index, idx,
-		    memory_order_relaxed);
+	rtld_require(capacity <= (UINT32_C(1) << 31),
+	    "c18n: Trampoline table capacity overflow");
+	map_size = capacity * sizeof(*buckets);
+	buckets = c18n_mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_ALIGNED_SUPER, -1, 0);
+	(void)msetname(buckets, map_size, "rtld:c18n:tramp_table");
+	for (size_t i = 0; i < tramp_table.capacity; ++i) {
+		for (header = tramp_table.buckets[i]; header != NULL;
+		    header = next) {
+			next = header->bucket_next;
+			slot = hash_pointer(tramp_header_key(header));
+			slot &= capacity - 1;
+			header->bucket_next = buckets[slot];
+			buckets[slot] = header;
+		}
 	}
+	if (tramp_table.buckets != NULL)
+		c18n_munmap(tramp_table.buckets,
+		    tramp_table.capacity * sizeof(*buckets));
+	tramp_table.buckets = buckets;
+	tramp_table.capacity = capacity;
 }
 
 void
@@ -1517,13 +1484,13 @@ tramp_intern(const Plt_Entry *plt, compart_id_t caller,
     const struct tramp_data *data)
 {
 	RtldLockState lockstate;
+	bool masked = false;
+	sigset_t mask, oldmask;
 	void *tramp_entry;
 	struct tramp_header *header;
 	ptraddr_t target = (ptraddr_t)data->target;
 	const uint32_t hash = hash_pointer(target);
-	slot_idx_t slot, idx, writers;
-	ptraddr_t key;
-	int exp;
+	size_t slot;
 
 	if (!C18N_ENABLED)
 		return (data->target);
@@ -1550,103 +1517,27 @@ tramp_intern(const Plt_Entry *plt, compart_id_t caller,
 	if (!tramp_should_include(plt, caller, data))
 		return (data->target);
 
-start:
-	slot = hash;
 	rlock_acquire(rtld_tramp_lock, &lockstate);
-	exp = tramp_table.exp;
-	do {
-		slot = next_slot(slot, hash, exp);
-		key = atomic_load_explicit(&tramp_table.map[slot].key,
-		    memory_order_relaxed);
-		if (key != 0)
-			continue;
-
-		/*
-		 * Invariant: tramp_table.size <= tramp_table.writers
-		 *
-		 * This can be shown by observing that every increment in
-		 * tramp_table.size corresponds to an increment in
-		 * tramp_table.writers.
-		 */
-		writers = atomic_fetch_add_explicit(&tramp_table.writers, 1,
-		    memory_order_relaxed);
-
-		/*
-		 * Invariant: tramp_table.size <= writers < tramp_table.writers
-		 */
-		if (writers >= tramp_table_max_load(exp)) {
-			atomic_fetch_sub_explicit(&tramp_table.writers, 1,
+	header = tramp_table_find(target, hash);
+	if (header == NULL) {
+		lock_release(rtld_tramp_lock, &lockstate);
+		SIGFILLSET(mask);
+		sigprocmask(SIG_BLOCK, &mask, &oldmask);
+		masked = true;
+		wlock_acquire(rtld_tramp_lock, &lockstate);
+		/* Lock and double-check. */
+		header = tramp_table_find(target, hash);
+		if (header == NULL) {
+			header = tramp_create(data);
+			slot = hash & (tramp_table.capacity - 1);
+			header->bucket_next = tramp_table.buckets[slot];
+			tramp_table.buckets[slot] = header;
+			atomic_fetch_add_explicit(&c18n_stats->rcs_tramp, 1,
 			    memory_order_relaxed);
-			lock_release(rtld_tramp_lock, &lockstate);
-			goto start;
+			if (++tramp_table.size == tramp_table.capacity)
+				resize_table(tramp_table.capacity * 2);
 		}
-
-		/*
-		 * Invariant: writers < MAX_LOAD
-		 *
-		 * Hence tramp_table.size < MAX_LOAD.
-		 *
-		 * Race to acquire the current slot.
-		 */
-		if (atomic_compare_exchange_strong_explicit(
-		    &tramp_table.map[slot].key, &key, target,
-		    memory_order_relaxed, memory_order_relaxed))
-			goto insert;
-		else
-			atomic_fetch_sub_explicit(&tramp_table.writers, 1,
-			    memory_order_relaxed);
-	} while (key != target);
-
-	/*
-	 * Load-acquire the index until it becomes available.
-	 */
-	do
-		idx = atomic_load_explicit(&tramp_table.map[slot].index,
-		    memory_order_acquire);
-	while (idx == -1);
-
-	/*
-	 * Load the data array entry and exit the critical region.
-	 */
-	header = tramp_table.data[idx];
-	goto end;
-
-insert:
-	idx = atomic_fetch_add_explicit(&tramp_table.size, 1,
-	    memory_order_relaxed);
-	atomic_fetch_add_explicit(&c18n_stats->rcs_tramp, 1,
-	    memory_order_relaxed);
-
-	/*
-	 * Invariant: tramp_table.size <= MAX_LOAD
-	 *
-	 * Create the data array entry.
-	 */
-	header = tramp_table.data[idx] = tramp_create(data);
-
-	/*
-	 * Store-release the index.
-	 */
-	atomic_store_explicit(&tramp_table.map[slot].index, idx,
-	    memory_order_release);
-
-	/*
-	 * If tramp_table.size == MAX_LOAD, resize the table.
-	 */
-	if (idx + 1 == tramp_table_max_load(exp)) {
-
-		/*
-		 * Wait for other readers to complete.
-		 */
-		lock_upgrade(rtld_tramp_lock, &lockstate);
-
-		/*
-		 * There can be no other writer racing with us for the resize.
-		 */
-		resize_table(exp + 1);
 	}
-end:
-	lock_release(rtld_tramp_lock, &lockstate);
 
 	/*
 	 * Check that the found trampoline matches the expected signature (if
@@ -1662,6 +1553,10 @@ end:
 	tramp_entry = tramp_make_entry(header, plt != NULL);
 	if (!cheri_tag_get(data->target))
 		tramp_entry = cheri_tag_clear(tramp_entry);
+
+	lock_release(rtld_tramp_lock, &lockstate);
+	if (masked)
+		sigprocmask(SIG_SETMASK, &oldmask, NULL);
 
 	return (tramp_entry);
 }
@@ -1885,7 +1780,7 @@ c18n_init2(Obj_Entry *obj_rtld)
 	/*
 	 * Create a trampoline table with 2^9 = 512 entries.
 	 */
-	expand_tramp_table(9);
+	resize_table(512);
 
 	/*
 	 * Find a suitable page size and create the first trampoline page.

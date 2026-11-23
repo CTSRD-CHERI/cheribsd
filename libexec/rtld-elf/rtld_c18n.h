@@ -252,6 +252,7 @@ struct tramp_header {
 	 * that the tagged value is visible to the trampoline when it is run.
 	 */
 	_Atomic(void *) target;
+	struct tramp_header *bucket_next;
 	/*
 	 * INVARIANT: This field must be the last tagged member of the
 	 * trampoline. Trampoline reflection relies on this to locate the
