@@ -1184,14 +1184,14 @@ dl_c18n_pop_trusted_stack(struct dl_c18n_compart_state *state, void *tfs)
  * Trampolines
  */
 struct tramp_pg {
-	SLIST_ENTRY(tramp_pg) link;
+	LIST_ENTRY(tramp_pg) link;
 	struct tramp_pg *obj_next;
 	size_t size;
 	size_t capacity;
 	_Alignas(_Alignof(void *)) char trampolines[];
 };
 
-static struct tramp_pg *tramp_pgs;
+static LIST_HEAD(, tramp_pg) tramp_pgs = LIST_HEAD_INITIALIZER(tramp_pgs);
 static size_t tramp_pg_size;
 
 static struct tramp_pg *
@@ -1207,8 +1207,7 @@ tramp_pg_new(Obj_Entry *obj)
 	pg->capacity = capacity - offsetof(typeof(*pg), trampolines);
 	pg->obj_next = obj->c18n_tramp_pages;
 	obj->c18n_tramp_pages = pg;
-	SLIST_NEXT(pg, link) = tramp_pgs;
-	tramp_pgs = pg;
+	LIST_INSERT_HEAD(&tramp_pgs, pg, link);
 
 	atomic_fetch_add_explicit(&c18n_stats->rcs_tramp_page, 1,
 	    memory_order_relaxed);
@@ -1305,6 +1304,62 @@ resize_table(size_t capacity)
 		    tramp_table.capacity * sizeof(*buckets));
 	tramp_table.buckets = buckets;
 	tramp_table.capacity = capacity;
+}
+
+static void
+tramp_table_remove(struct tramp_header *header)
+{
+	struct tramp_header **link;
+	uint32_t hash;
+
+	hash = hash_pointer(tramp_header_key(header));
+	link = &tramp_table.buckets[hash & (tramp_table.capacity - 1)];
+	while (*link != header) {
+		rtld_require(*link != NULL,
+		    "c18n: Missing trampoline during unload");
+		link = &(*link)->bucket_next;
+	}
+	*link = header->bucket_next;
+	tramp_table.size--;
+	atomic_fetch_sub_explicit(&c18n_stats->rcs_tramp, 1,
+	    memory_order_relaxed);
+}
+
+static void
+tramp_free_obj(Obj_Entry *obj)
+{
+	struct tramp_header *header;
+	struct tramp_pg *page;
+	RtldLockState lockstate;
+	sigset_t mask, oldmask;
+
+	if (obj->c18n_tramp_pages == NULL)
+		return;
+
+	SIGFILLSET(mask);
+	sigprocmask(SIG_BLOCK, &mask, &oldmask);
+	wlock_acquire(rtld_tramp_lock, &lockstate);
+	for (header = obj->c18n_tramp_headers; header != NULL;
+	    header = header->obj_next)
+		tramp_table_remove(header);
+	obj->c18n_tramp_headers = NULL;
+
+	while ((page = obj->c18n_tramp_pages) != NULL) {
+		obj->c18n_tramp_pages = page->obj_next;
+		LIST_REMOVE(page, link);
+		c18n_munmap(page, tramp_pg_size);
+		atomic_fetch_sub_explicit(&c18n_stats->rcs_tramp_page, 1,
+		    memory_order_relaxed);
+	}
+	lock_release(rtld_tramp_lock, &lockstate);
+	sigprocmask(SIG_SETMASK, &oldmask, NULL);
+}
+
+void
+c18n_free_obj(Obj_Entry *obj)
+{
+	if (C18N_ENABLED)
+		tramp_free_obj(obj);
 }
 
 void
@@ -1593,7 +1648,7 @@ tramp_get_header(const void *data)
 		data = (const char *)data - c18n_tramp_entry_slow_offset;
 	data = __containerof(data, struct tramp_header, entry);
 	rlock_acquire(rtld_tramp_lock, &lockstate);
-	for (page = tramp_pgs; page != NULL; page = SLIST_NEXT(page, link)) {
+	LIST_FOREACH(page, &tramp_pgs, link) {
 		ret = cheri_cap_build(page, (uintptr_t)data);
 		if (!cheri_tag_get(ret))
 			continue;

@@ -5484,6 +5484,9 @@ release_object(Obj_Entry *obj)
 		obj->unholdfree = true;
 		return;
 	}
+#ifdef CHERI_LIB_C18N
+	c18n_free_obj(obj);
+#endif
 	munmap(obj->mapbase, obj->mapsize);
 	linkmap_delete(obj);
 	obj_free(obj);
