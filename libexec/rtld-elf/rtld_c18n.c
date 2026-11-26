@@ -1098,26 +1098,6 @@ dl_c18n_is_trampoline(uintptr_t pc, void *tfs)
 	return (c18n_is_tramp(pc, tf));
 }
 
-/*
- * XXX Dapeng: Older libunwind assumes a smaller struct dl_c18n_compart_state
- * that ends at sp.
- */
-__sym_compat(dl_c18n_pop_trusted_stack, dl_c18n_pop_trusted_stack_v1, FBSD_1.0);
-void *dl_c18n_pop_trusted_stack_v1(struct dl_c18n_compart_state *, void *);
-
-void *
-dl_c18n_pop_trusted_stack_v1(struct dl_c18n_compart_state *state, void *tfs)
-{
-	struct trusted_frame *tf;
-
-	if (!C18N_ENABLED)
-		return (NULL);
-
-	tf = cheri_unseal(tfs, sealer_trusted_stk);
-	memcpy(state, &tf->state, offsetof(struct dl_c18n_compart_state, osp));
-	return (cheri_seal(tf->previous, sealer_trusted_stk));
-}
-
 void *
 dl_c18n_pop_trusted_stack(struct dl_c18n_compart_state *state, void *tfs)
 {
@@ -1719,17 +1699,6 @@ dl_c18n_get_trampoline_target(const void *addr)
 
 	return ((uintptr_t)cheri_tag_clear(
 	    atomic_load_explicit(&header->target, memory_order_relaxed)));
-}
-
-/*
- * XXX: This is for compatibility with libc in version 25.03.
- */
-ptraddr_t _rtld_tramp_reflect(const void *);
-
-ptraddr_t
-_rtld_tramp_reflect(const void *addr)
-{
-	return (dl_c18n_get_trampoline_target(addr));
 }
 
 /*
