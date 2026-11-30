@@ -38,6 +38,7 @@
 #include <sys/systm.h>
 
 #if __has_feature(capabilities)
+#include "opt_cheri.h"
 #include <cheri/cheri.h>
 #endif
 
@@ -47,8 +48,11 @@
 
 /* Set to -1 to prevent it from being zeroed with the rest of BSS */
 void * __capability userspace_root_sealcap = (void * __capability)(intcap_t)-1;
+
+#ifdef CHERI_INSECURE_USERSPACE_ROOT_CAPS
 SYSCTL_CAPABILITY(_security_cheri, OID_AUTO, sealcap, CTLFLAG_RD | CTLFLAG_PTROUT,
     &userspace_root_sealcap, 0, "CHERI sealing root capability");
+#endif
 
 int
 sys_cheri_sealcap_alloc(struct thread *td, struct cheri_sealcap_alloc_args *uap)
