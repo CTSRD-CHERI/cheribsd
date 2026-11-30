@@ -49,8 +49,11 @@
 
 /* Set to -1 to prevent it from being zeroed with the rest of BSS */
 uintcap_t userspace_root_cidcap = (uintcap_t)-1;
+
+#ifdef CHERI_INSECURE_USERSPACE_ROOT_CAPS
 SYSCTL_CAPABILITY(_security_cheri, OID_AUTO, cidcap, CTLFLAG_RD | CTLFLAG_PTROUT,
     &userspace_root_cidcap, 0, "CHERI compartment ID root capability");
+#endif
 
 int
 kern_cheri_cidcap_alloc(struct thread *td, uintcap_t * __capability cidp)
