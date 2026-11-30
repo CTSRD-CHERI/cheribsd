@@ -5050,7 +5050,7 @@ zone_free_item(uma_zone_t zone, void *item, void *udata, enum zfreeskip skip)
 	if (__predict_false(cheri_is_sealed(item)))
 		panic("Expect unsealed capability");
 	if (__predict_false((zone->uz_flags & UMA_ZONE_KREVOKE) != 0 &&
-		(cheri_getperm(item) & CHERI_PERM_SW_KMEM) == 0))
+		(cheri_perms_get(item) & CHERI_PERM_SW_KMEM) == 0))
 		panic("Missing CHERI_PERM_SW_KMEM");
 #endif
 	/*
