@@ -118,4 +118,9 @@ int security_cheri_runtime_revocation_async = 1;
 SYSCTL_INT(_security_cheri, OID_AUTO, runtime_revocation_async,
     CTLFLAG_RWTUN, &security_cheri_runtime_revocation_async, 0,
     "Userspace requests (a)synchronous revocation by default");
+
+#ifdef CHERI_INSECURE_USERSPACE_ROOT_CAPS
+FEATURE(userspace_root_caps, "Userspace root capabilities exposed by sysctl");
+#endif
+
 #endif  /* CHERI_CAPREVOKE */
