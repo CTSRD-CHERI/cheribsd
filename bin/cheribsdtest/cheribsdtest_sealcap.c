@@ -32,9 +32,20 @@
 
 #include <cheri/sealcap.h>
 
+#include <unistd.h>
+
 #include "cheribsdtest.h"
 
 #ifdef HAS_CHERI_PERM_SEAL
+
+static const char *
+skip_need_userspace_root_caps(const struct cheri_test *ctp __unused)
+{
+	if (!feature_present("userspace_root_caps"))
+		return ("Kernel does not expose userspace roots");
+	return (NULL);
+}
+
 static void * __capability
 get_sealcap_sysctl(void)
 {
@@ -58,7 +69,8 @@ get_sealcap(void)
 	return ((void * __capability)sealcap);
 }
 
-CHERIBSDTEST(sealcap_sysctl, "Retrieve sealcap using sysctl(3)")
+CHERIBSDTEST(sealcap_sysctl, "Retrieve sealcap using sysctl(3)",
+    .ct_check_skip = skip_need_userspace_root_caps)
 {
 	void * __capability sealcap;
 	u_register_t v;
