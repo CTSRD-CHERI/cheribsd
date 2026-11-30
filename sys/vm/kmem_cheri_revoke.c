@@ -152,18 +152,30 @@ kmem_revoke_td_frame(struct thread *td)
 	struct proc *p = td->td_proc;
 	struct vm_cheri_revoke_cookie vmcrc;
 
-	/* We should take locks here, but all CPUs are spinning... */
+	/*
+	 * We should take locks here, but all CPUs are spinning...
+	 * XXX-AM: I _think_ currently it is safe to assume that the
+	 * kernel map revocation state will not change under our feet,
+	 * nor we are writing to the kshadow.
+	 * The kproc flags used are immutable but maybe we care about
+	 * whether the proc is reaped or being killed?
+	 */
 
 	vmcrc.map = kernel_map;
 	vmcrc.crshadow = kernel_map->vm_cheri_async_revoke_shadow;
 
 	/* Revoke all kprocs and threads parked in the kernel */
-	if ((p->p_flag & P_KPROC) != 0 || !TRAPF_USERMODE(td->td_frame))
+	if ((p->p_flag & P_KPROC) != 0 || !TRAPF_USERMODE(td->td_frame)) {
+		CTR2(KTR_CAPREVOKE, "Revoke kproc %s frame td %s", p->p_comm,
+		     td->td_name);
 		cheri_revoke_td_frame(td, &vmcrc);
+	}
 }
 
 /*
  * Kernel map background revoker thread.
+ * XXX-AM: likely possilble that we want more than one revoker thread for userland
+ * but only keep a single kernel revoker thread.
  */
 static void
 kmem_revoke_kproc(void *arg __unused)
@@ -198,11 +210,11 @@ kmem_revoke_kproc(void *arg __unused)
 		    kernel_map->vm_cheri_async_revoke_st);
 
 		critical_enter();
-		CTR1(KTR_CAPREVOKE, "Kernel barrier phase epoch=%lu", epoch);
+		CTR1(KTR_CAPREVOKE, "krevoke: barrier phase epoch=%lu", epoch);
 		/*
 		 * XXX-AM: We could try to use the existing smp_rendezvous, but
 		 * I want to ensure that we can't get interrupted during the
-		 * frame revocation, but also have tight control of what
+		 * frame revocation, and also have tight control of what
 		 * capabilities can leak back into the frame between the
 		 * revocation and the time when we flip the GCLG.
 		 *
@@ -248,7 +260,12 @@ kmem_revoke_kproc(void *arg __unused)
 
 		/*
 		 * Update CLG
-		 * Note: we reuse the kernel pmap uclg.
+		 * XXX-AM: HACK	we reuse the kernel pmap uclg, should have
+		 * its own flag to avoid confusion.
+		 * XXX-AM: should pre-revoke the kernel stack for this thread
+		 * as it will trap immediately in the pmap_update_clg() epilgue,
+		 * there is likely no point in taking another trap, the same should
+		 * be done for threads preempted by the barrier phase TBH.
 		 */
 		pmap_kernel_caploadgen_next();
 		pmap_update_clg(kernel_pmap);
@@ -257,12 +274,14 @@ kmem_revoke_kproc(void *arg __unused)
 #endif
 		critical_exit();
 
+		CTR0(KTR_CAPREVOKE, "krevoke: barrier phase done");
+
 		cheri_revoke_st_set(&kernel_map->vm_cheri_async_revoke_st,
 		    epoch, CHERI_REVOKE_ST_INITED);
 		vm_map_unlock(kernel_map);
 
 		/* Revocation pass */
-		CTR1(KTR_CAPREVOKE, "Kernel async pass epoch=%lu", epoch);
+		CTR1(KTR_CAPREVOKE, "krevoke: async pass epoch=%lu", epoch);
 
 		vm_map_lock(kernel_map);
 		/* Update epoch to signal epoch closed and open a new enqueue epoch */
@@ -275,7 +294,7 @@ kmem_revoke_kproc(void *arg __unused)
 
 		/* Wakeup any sleepers waiting for the revoker to finish */
 		cv_broadcast(&kernel_map->vm_cheri_revoke_cv);
-		CTR1(KTR_CAPREVOKE, "Kernel async pass epoch=%lu (done)", epoch);
+		CTR1(KTR_CAPREVOKE, "krevoke: async pass epoch=%lu (done)", epoch);
 	}
 
 	kproc_exit(0);
