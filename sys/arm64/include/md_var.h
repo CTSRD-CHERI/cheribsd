@@ -36,11 +36,19 @@ extern long Maxmem;
 #ifdef CHERI_COMPARTMENTALIZE_KERNEL
 extern char compartment_entries[];
 extern int compartment_entries_length;
-#endif
+
 extern char compartment_entry_trampoline[];
+extern char compartment_code;
+extern char compartment_postcall_branch;
+extern char compartment_postcall_nop;
 extern int szcompartment_entry_trampoline;
+
 extern char executive_entry_trampoline[];
+extern char executive_code;
+extern char executive_postcall_branch;
+extern char executive_postcall_nop;
 extern int szexecutive_entry_trampoline;
+#endif
 extern char sigcode[];
 extern int szsigcode;
 #if __has_feature(capabilities)
