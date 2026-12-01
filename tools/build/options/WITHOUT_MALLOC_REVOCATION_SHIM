@@ -1,0 +1,1 @@
+Disable the malloc revocation shim (mrs) wrapper.
