@@ -652,7 +652,7 @@ vmm_reg_wi(struct vcpu *vcpu, uintptr_t wval, void *arg)
 }
 
 static int
-vmm_write_oslar_el1(struct vcpu *vcpu, uintcap_t wval, void *arg)
+vmm_write_oslar_el1(struct vcpu *vcpu, uintptr_t wval, void *arg)
 {
 	struct hypctx *hypctx;
 
@@ -664,7 +664,7 @@ vmm_write_oslar_el1(struct vcpu *vcpu, uintcap_t wval, void *arg)
 }
 
 static int
-vmm_read_oslsr_el1(struct vcpu *vcpu, uintcap_t *rval, void *arg)
+vmm_read_oslsr_el1(struct vcpu *vcpu, uintptr_t *rval, void *arg)
 {
 	struct hypctx *hypctx;
 	uint64_t val;
