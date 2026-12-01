@@ -1,0 +1,3 @@
+On Morello, build the CHERI benchmark ABI library set and a
+.Nm ld-elf64cb.so.1
+runtime linker.
