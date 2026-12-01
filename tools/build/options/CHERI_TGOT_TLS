@@ -1,0 +1,16 @@
+Control TLS ABI used on CHERI architectures.
+The default value is
+.Li yes .
+Valid values are:
+.Bl -tag -width indent
+.It Li native
+Use the toolchain's default TLS ABI.
+.It Li no
+Use the deprecated non-TGOT ABI with bounds set to TLS blocks.
+.It Li compat
+Use the transitional compatibility TLS ABI which supports mixing
+non-TGOT and TGOT libraries and binaries.
+This is a temporary ABI to support migration to the TGOT ABI.
+.It Li yes
+Use the TGOT TLS ABI with bounds set to individual TLS variables.
+.El
