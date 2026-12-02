@@ -239,6 +239,13 @@ func_sig_legal(struct func_sig sig)
 /*
  * APIs
  */
+void *c18n_malloc(size_t);
+void *c18n_calloc(size_t, size_t);
+void *c18n_realloc(void *, size_t);
+void c18n_free(void *);
+char *c18n_strdup(const char *);
+void *c18n_malloc_aligned(size_t, size_t, size_t);
+
 void c18n_init(Obj_Entry *, Elf_Auxinfo *[]);
 void c18n_init2(Obj_Entry *);
 #endif
