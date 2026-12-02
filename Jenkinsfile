@@ -66,6 +66,9 @@ exit_code=0
 ./cheribuild/jenkins-cheri-build.py --test run-${arch} '--test-extra-args=${testExtraArgs.join(" ")}' ${params.extraArgs} ${extraArgs.join(" ")} --test-ssh-key \$WORKSPACE/id_ed25519.pub || exit_code=\$?
 if [ \${exit_code} -eq 2 ]; then
     echo "Test script encountered a non-fatal error - probably some of the tests failed."
+    # Ideally this would also be fatal if there are no failures in the XML, but that's hard to determine from shell, so
+    # defer via an ugly stamp file that we later check from Groovy.
+    touch test-results/${testId}/NON-FATAL-ERROR
 elif [ \${exit_code} -ne 0 ]; then
     echo "Test script got fatal error: exit code \${exit_code}"
     exit \${exit_code}
@@ -83,6 +86,13 @@ find test-results
         // the per-configuration status, since Jenkins doesn't have a build result for each parallel branch.
         params.statusUnstable("Unstable test results: ${testResultMessage}")
         // If there were test failures, we archive the JUnitXML file to simplify debugging
+        archiveArtifacts allowEmptyArchive: true, artifacts: "test-results/${testId}/*.xml", onlyIfSuccessful: false
+    } else if (fileExists("test-results/${testId}/NON-FATAL-ERROR")) {
+        // Test script saw an error but wasn't reported as a test failure. This can happen if, say, kyua itself is
+        // broken, as it's what generates the XML report of kyua failures. Mark the build as failed since it's more than
+        // just test failures. We might as well still archive the XML files though as they'll say what did manage to run
+        // to completion and pass.
+        params.statusFailure("Test harness failure: ${testResultMessage}")
         archiveArtifacts allowEmptyArchive: true, artifacts: "test-results/${testId}/*.xml", onlyIfSuccessful: false
     }
 }
