@@ -174,7 +174,7 @@ extern const size_t c18n_tramp_entry_slow_offset;
 	atomic_fetch_add_explicit(&c18n_stats->rcs_bytes_total, (n),	\
 	    memory_order_relaxed)
 
-static void *
+void *
 c18n_malloc(size_t n)
 {
 	void *buf = xmalloc(n);
@@ -183,7 +183,16 @@ c18n_malloc(size_t n)
 	return (buf);
 }
 
-static void *
+void *
+c18n_calloc(size_t number, size_t size)
+{
+	void *buf = xcalloc(number, size);
+
+	INC_NUM_BYTES(cheri_length_get(buf));
+	return (buf);
+}
+
+void *
 c18n_realloc(void *buf, size_t new)
 {
 	size_t old = buf == NULL ? 0 : cheri_length_get(buf);
@@ -196,7 +205,7 @@ c18n_realloc(void *buf, size_t new)
 	return (buf);
 }
 
-static void
+void
 c18n_free(void *buf)
 {
 	size_t old = buf == NULL ? 0 : cheri_length_get(buf);
@@ -205,10 +214,19 @@ c18n_free(void *buf)
 	INC_NUM_BYTES(-old);
 }
 
-static char *
+char *
 c18n_strdup(const char *s)
 {
-	char *buf = strdup(s);
+	char *buf = xstrdup(s);
+
+	INC_NUM_BYTES(cheri_length_get(buf));
+	return (buf);
+}
+
+void *
+c18n_malloc_aligned(size_t size, size_t align, size_t offset)
+{
+	void *buf = xmalloc_aligned(size, align, offset);
 
 	INC_NUM_BYTES(cheri_length_get(buf));
 	return (buf);
@@ -1799,13 +1817,13 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 		if (fstat(fd, &st) == -1)
 			rtld_fatal("c18n: Cannot obtain policy file size");
 
-		file = xmalloc(st.st_size);
+		file = c18n_malloc(st.st_size);
 		if (read(fd, file, st.st_size) != st.st_size)
 			rtld_fatal("c18n: Cannot read policy file");
 
 		parse_policy(file, st.st_size);
 
-		free(file);
+		c18n_free(file);
 		if (close(fd) != 0)
 			rtld_fatal("c18n: Cannot close policy file");
 	}

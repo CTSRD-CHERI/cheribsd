@@ -7347,7 +7347,7 @@ c18n_setup_compartments(Obj_Entry *obj, const char *name, int flags)
 	if (obj->ncomparts == 0)
 		return;
 
-	obj->comparts = xcalloc(obj->ncomparts, sizeof(*obj->comparts));
+	obj->comparts = c18n_calloc(obj->ncomparts, sizeof(*obj->comparts));
 	compart = obj->comparts;
 	for (ph = obj->phdr; ph < obj->phdr + obj->phnum; ph++) {
 		switch (ph->p_type) {
@@ -7359,12 +7359,12 @@ c18n_setup_compartments(Obj_Entry *obj, const char *name, int flags)
 			compart->end = compart->start + ph->p_memsz;
 
 			len = strlen(name) + 1 + strlen(compart->name) + 1;
-			compart_name = malloc(len);
+			compart_name = c18n_malloc(len);
 			rtld_snprintf(compart_name, len, "%s:%s", name,
 			    compart->name);
 			compart->compart_id =
 			    compart_id_allocate(compart_name, flags);
-			free(compart_name);
+			c18n_free(compart_name);
 			compart++;
 			break;
 		}
