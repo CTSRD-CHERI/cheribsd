@@ -1026,6 +1026,15 @@ QAT_DISABLE_SAFE_DC_MODE	opt_qat.h
 CPU_CHERI	opt_global.h
 CHERI_PURECAP_KERNEL		opt_global.h
 
+# Some CHERI targets support non-memory capabilities such as compartment
+# IDs and typed sealing capabities.  In order to ease experimentation
+# with these capabilities, we have historically provided the whole
+# userspace root capability vis sysclt e.g., security.cheri.sealcap.
+# This is insecure in that any code that can make system calls can
+# also access create any valid capability which means the capabilites
+# don't actually authorize anything.
+CHERI_INSECURE_USERSPACE_ROOT_CAPS	opt_cheri.h
+
 #
 # Disable system-call authorisation for compartmentalised user code.
 #
