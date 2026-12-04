@@ -3411,6 +3411,12 @@ typedef struct oaiocb64 {
 	int	aio_reqprio;		/* Request priority -- ignored */
 	struct	__aiocb_private64 _aiocb_private;
 } oaiocb64_t;
+#if !__has_feature(capabilities)
+_Static_assert(sizeof(struct osigevent) == sizeof(struct osigevent64),
+    "struct osigevent64 out of sync");
+_Static_assert(sizeof(struct oaiocb) == sizeof(struct oaiocb64),
+    "struct oaiocb64 out of sync");
+#endif
 #endif
 
 typedef struct aiocb64 {
