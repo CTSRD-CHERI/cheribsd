@@ -321,28 +321,37 @@ ENTRY(handle_el0_sync)
 	ERET
 END(handle_el0_sync)
 
-ENTRY(handle_el0_irq)
+/*
+ * Interrupts taken from EL0 publish their trapframe in td_frame like
+ * synchronous exceptions do, so that interrupt-time consumers such as
+ * hwpmc user callchain capture see the current user context.
+ * ESR_EL1 is not written for IRQs/FIQs, so the value saved by
+ * save_registers_head is stale (e.g. EXCP_SVC64 from the previous
+ * syscall). Clear it so vfp_save_state_common() does not treat a
+ * context switch from this interrupt as being inside a system call.
+ */
+.macro	handle_el0_intr root
 	save_registers 0
 	KMSAN_ENTER
+	ldr	PTR(22), [PTR(18), #PC_CURTHREAD]
+	str	xzr, [PTRN(sp), #(TF_ESR)]
 	mov	PTR(0), PTRN(sp)
-	mov	x1, #INTR_ROOT_IRQ
+	str	PTR(0), [PTR(22), #TD_FRAME]
+	mov	x1, #\root
 	bl	intr_irq_handler
 	do_ast
+	str	PTR(zr), [PTR(22), #TD_FRAME]
 	KMSAN_LEAVE
 	restore_registers 0
 	ERET
+.endm
+
+ENTRY(handle_el0_irq)
+	handle_el0_intr INTR_ROOT_IRQ
 END(handle_el0_irq)
 
 ENTRY(handle_el0_fiq)
-	save_registers 0
-	KMSAN_ENTER
-	mov	PTR(0), PTRN(sp)
-	mov	x1, #INTR_ROOT_FIQ
-	bl	intr_irq_handler
-	do_ast
-	KMSAN_LEAVE
-	restore_registers 0
-	ERET
+	handle_el0_intr INTR_ROOT_FIQ
 END(handle_el0_fiq)
 
 ENTRY(handle_el0_serror)
