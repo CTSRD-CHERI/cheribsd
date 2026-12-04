@@ -52,11 +52,13 @@ extern struct rtld_c18n_stats *c18n_stats;
  * Policies
  */
 /*
- * RTLD is the first compartment.
+ * RTLD and system libraries are the first two compartments.
  */
 #define	RTLD_COMPART_ID		0
+#define	SYSLIB_COMPART_ID	1
 
 typedef uint16_t compart_id_t;
+#define	C18N_COMPART_ID_FORMAT	"%hu"
 /*
  * Define another type for the stack table index to avoid confusion.
  */
@@ -71,6 +73,38 @@ compart_id_t compart_id_for_address(const Obj_Entry *, Elf_Addr);
 struct stk_table_stk_info {
 	size_t size;
 	void *begin;
+	/*
+	 * RTLD-private writable handle for a compartment's TCB and DTV.
+	 * Embedding struct tcb as the first member allows passing &ctcb->header
+	 * through the existing TLS resolution slow path. The compartment itself
+	 * only receives read-only capabilities to tcb and tcb->tcb_dtv.
+	 *
+	 * Keep this handle at a stable address until thread exit. The stack
+	 * table can grow while the TLS resolver is using the embedded header.
+	 */
+	struct compart_tcb {
+		struct tcb header __attribute__((cheri_no_subobject_bounds));
+		struct tcb *tcb;
+		compart_id_t cid;
+	} *ctcb;
+};
+
+/*
+ * This structure serves four purposes:
+ * - libthr partially fills the TCB header during thread creation, so it needs a
+ *   pointer to the TCB. To avoiding exposing the rest of the TCB to libthr,
+ *   give it a fake TCB and, upon thread start, copy its header to the real TCB.
+ * - The sealed pointer to the real TCB piggybacks on the fake TCB to reach the
+ *   new thread.
+ * - The sealed pointer to the stack lookup table also piggybacks on the fake
+ *   TCB because it is unsafe to use RTLD's malloc to create it in the new
+ *   thread.
+ * - After thread start, this structure holds the canonical TCB.
+ */
+struct tcb_wrapper {
+	struct tcb header __attribute__((cheri_no_subobject_bounds));
+	struct tcb *tcb;
+	struct stk_table *table;
 };
 
 struct stk_table_metadata {
@@ -86,15 +120,10 @@ struct stk_table_metadata {
 };
 
 struct stk_table {
-	/*
-	 * This field contains the stack resolver when the table is installed in
-	 * a thread. When the thread exits and the table awaits to be garbage-
-	 * collected, this field points to the next element of a linked list.
-	 */
-	union {
-		void (*resolver)(void);
-		SLIST_ENTRY(stk_table) next;
-	};
+	struct stk_table_entry {
+		void *stack;
+		struct tcb *tcb;
+	} resolver;
 	/*
 	 * This field points to a structure containing metadata about the table.
 	 * The metadata is not stored in-line so that the frequently-accessed
@@ -102,12 +131,10 @@ struct stk_table {
 	 */
 	struct stk_table_metadata *meta;
 	/*
-	 * The i-th entry contains the current stack top of compartment i.
+	 * The i-th entry contains the current stack top and TCB of compartment
+	 * i.
 	 */
-	struct stk_table_entry {
-		void *stack;
-		void *reserved;
-	} entries[];
+	struct stk_table_entry entries[];
 };
 
 #define	cid_to_index_raw(cid)						\
@@ -161,8 +188,8 @@ struct trusted_frame {
 	ptraddr_t landing;
 };
 
-struct tcb *c18n_allocate_tcb(struct tcb *);
-void c18n_free_tcb(void);
+struct tcb_wrapper *c18n_allocate_tcb(struct tcb *);
+struct tcb *c18n_free_tcb(struct tcb_wrapper *);
 
 /*
  * Stack unwinding
@@ -247,6 +274,31 @@ func_sig_legal(struct func_sig sig)
 /*
  * APIs
  */
+void *c18n_malloc(size_t);
+void *c18n_calloc(size_t, size_t);
+void *c18n_realloc(void *, size_t);
+void c18n_free(void *);
+char *c18n_strdup(const char *);
+void *c18n_malloc_aligned(size_t, size_t, size_t);
+
 void c18n_init(Obj_Entry *, Elf_Auxinfo *[]);
 void c18n_init2(Obj_Entry *);
+void c18n_init3(void);
+#if defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+void *tls_get_addr_compart(struct tcb *, int, size_t);
+
+extern void *compart_tcb_marker;
+
+static inline bool
+is_compart_tcb(const struct tcb *tcb)
+{
+	return (cheri_is_equal_exact(tcb->tcb_thread, compart_tcb_marker));
+}
+
+static inline void *
+c18n_make_ro(void *ptr)
+{
+	return (cheri_perms_clear(ptr, CHERI_PERM_STORE));
+}
+#endif
 #endif
