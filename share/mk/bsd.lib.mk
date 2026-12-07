@@ -130,6 +130,13 @@ CFLAGS+=	-cheri-tgot-tls=compat
 .elif ${OPT_CHERI_TGOT_TLS} == "no"
 CFLAGS+=	-no-cheri-tgot-tls
 .endif
+.if ${MACHINE_CPUARCH} == "aarch64"
+.if ${MK_CHERI_C18N_FUNC_SIGNATURE} != "no"
+CFLAGS+=	-cheri-c18n-func-signature
+.else
+CFLAGS+=	-no-cheri-c18n-func-signature
+.endif
+.endif
 .endif
 
 # Initialize stack variables on function entry
