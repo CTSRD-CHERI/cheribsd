@@ -54,7 +54,7 @@ struct ipspec {
 extern int yylex_init_extra(struct cflex *extra, void *scanner);
 extern int yylex_destroy(void *scanner);
 extern int yyparse(void *scanner);
-extern int yyset_in(FILE *fp, void *scanner);
+extern void yyset_in(FILE *fp, void *scanner);
 
 struct cfjails cfjails = TAILQ_HEAD_INITIALIZER(cfjails);
 
