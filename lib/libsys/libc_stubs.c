@@ -4,8 +4,11 @@
  * Copyright (c) 2024 SRI International
  */
 
-#define STUB_FUNC(f)	\
-    void (f)(void);	\
-    void (f)(void) { __builtin_trap(); }
+#include <sys/cdefs.h>
+#include <sys/auxv.h>
 
-STUB_FUNC(elf_aux_info);
+#define STUB_FUNC(ret, f, ...)	\
+    ret (f)(__VA_ARGS__) { __builtin_trap(); __builtin_unreachable(); }
+
+STUB_FUNC(int, elf_aux_info, int aux __unused, void *buf __unused,
+    int buflen __unused);
