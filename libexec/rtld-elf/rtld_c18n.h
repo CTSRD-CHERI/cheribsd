@@ -60,7 +60,7 @@ extern const char *ld_c18n_stats;
 extern const char *ld_c18n_switch_count;
 extern const char *ld_c18n_utrace;
 extern const char *ld_c18n_policy;
-extern const char *ld_c18n_sig;
+extern const char *ld_c18n_no_sig;
 extern const char *ld_c18n_unwind;
 extern struct rtld_c18n_stats *c18n_stats;
 

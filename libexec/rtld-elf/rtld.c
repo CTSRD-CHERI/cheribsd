@@ -482,7 +482,7 @@ static struct ld_env_var_desc ld_env_vars[] = {
 	LD_ENV_DESC(UTRACE_C18N, true),
 
 	LD_ENV_DESC(C18N_POLICY, true),
-	LD_ENV_DESC(C18N_SIG, true),
+	LD_ENV_DESC(C18N_NO_SIG, true),
 	LD_ENV_DESC(C18N_UNWIND, true),
 #endif
 };
@@ -922,7 +922,7 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 	ld_c18n_utrace = ld_get_env_var(LD_UTRACE_C18N);
 
 	ld_c18n_policy = ld_get_env_var(LD_C18N_POLICY);
-	ld_c18n_sig = ld_get_env_var(LD_C18N_SIG);
+	ld_c18n_no_sig = ld_get_env_var(LD_C18N_NO_SIG);
 	ld_c18n_unwind = ld_get_env_var(LD_C18N_UNWIND);
 	/*
 	 * DISABLE takes precedence over ENABLE.
@@ -946,7 +946,7 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 	    || ld_c18n_no_fast_path || ld_c18n_shared_tramp
 	    || ld_c18n_overhead || ld_c18n_stats
 	    || ld_c18n_switch_count || ld_c18n_utrace
-	    || ld_c18n_policy || ld_c18n_sig || ld_c18n_unwind
+	    || ld_c18n_policy || ld_c18n_no_sig || ld_c18n_unwind
 #endif
 	    ;
 	if (!ld_tracing)
@@ -1816,7 +1816,7 @@ digest_dynamic1(Obj_Entry *obj, int early, const Elf_Dyn **dyn_rpath,
 
 #ifdef CHERI_LIB_C18N
 		case DT_CHERI_C18N_SIG:
-			if (ld_c18n_sig != NULL)
+			if (ld_c18n_no_sig == NULL)
 				obj->sigtab = (const struct func_sig *)
 				    (obj->relocbase + dynp->d_un.d_ptr);
 			break;

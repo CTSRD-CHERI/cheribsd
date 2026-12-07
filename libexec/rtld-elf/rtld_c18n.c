@@ -169,7 +169,7 @@ const char *ld_c18n_utrace;
 const char *ld_c18n_policy;
 
 /* Read the .c18n.signature ELF section */
-const char *ld_c18n_sig;
+const char *ld_c18n_no_sig;
 
 /* Expose tagged frame pointers to trusted frames */
 const char *ld_c18n_unwind;
