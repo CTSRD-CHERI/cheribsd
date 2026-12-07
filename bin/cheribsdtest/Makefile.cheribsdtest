@@ -63,7 +63,7 @@ CFLAGS+=	-DCHERIBSDTEST_CHERI_REVOKE_TESTS
 .sinclude "${CHERIBSDTEST_DIR}/${MACHINE}/Makefile.cheribsdtest"
 
 # Enable sub-object bounds only in tests specifically designed for them.
-CFLAGS.cheribsdtest_bounds_subobject.c+=-cheri-bounds=subobject-safe
+CFLAGS.cheribsdtest_bounds_subobject.c+=-Xclang -cheri-bounds=subobject-safe
 
 MAN=
 
