@@ -567,12 +567,21 @@ efi_call(struct efirt_callinfo *ecp)
 }
 
 #ifdef __CHERI_PURE_CAPABILITY__
-#define	EFI_RT_METHOD_PA(method)				\
-    ((uintptr_t)cheri_sentry_create(cheri_perms_and(			\
-	cheri_address_set(kernel_root_cap,			\
+#define	_EFI_RT_METHOD_PA(method, root_cap, root_cap_perms)	\
+    ((uintptr_t)cheri_sentry_create(cheri_perms_and(		\
+	cheri_address_set(root_cap,				\
 	    ((struct efi_rt *)efi_phys_to_kva((uintptr_t)	\
 	    efi_runtime, sizeof(struct efi_rt)))->method),	\
-	CHERI_PERMS_KERNEL_CODE)))
+	root_cap_perms)))
+#ifdef CHERI_COMPARTMENTALIZE_KERNEL
+#define	EFI_RT_METHOD_PA(method)				\
+	_EFI_RT_METHOD_PA(method, kernel_executive_root_cap,	\
+	    CHERI_PERMS_KERNEL_EXECUTIVE_CODE)
+#else
+#define	EFI_RT_METHOD_PA(method)				\
+	_EFI_RT_METHOD_PA(method, kernel_root_cap,		\
+	    CHERI_PERMS_KERNEL_CODE)
+#endif
 #else
 #define	EFI_RT_METHOD_PA(method)				\
     ((uintptr_t)((struct efi_rt *)efi_phys_to_kva((uintptr_t)	\
