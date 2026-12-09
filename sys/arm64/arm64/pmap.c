@@ -977,16 +977,27 @@ pmap_pte_prot(pmap_t pmap, vm_prot_t prot, u_int flags, vm_page_t m,
 		 * The page is CAPSTORE and this mapping is VM_PROT_CAP.
 		 * Always set ATTR_CDBM for userspace.
 		 *
-		 * XXX: work around a qemu limitation (no CDBM support) and set
-		 * ATTR_SC for the kernel where emulating ATTR_CDBM is hard.
-		 *
 		 * XXX We could also conditionally set ATTR_SC if PGA_CAPDIRTY,
 		 * but it's not required.
 		 */
-		if (pmap->pm_stage == PM_STAGE1 && va < VM_MAX_USER_ADDRESS)
-			val |= ATTR_CDBM;
-		else
+		if (pmap->pm_stage == PM_STAGE1) {
+			if (va < VM_MAX_USER_ADDRESS) {
+				val |= ATTR_CDBM;
+			} else {
+#if defined(CHERI_CAPREVOKE_KERNEL) && defined(NOTYET)
+				/*
+				 * XXX-AM: In order to enable this, we must
+				 * support emulation of kernel cdbm faults.
+				 * We are not there yet.
+				 */
+				val |= ATTR_CDBM;
+#else
+				val |= ATTR_SC;
+#endif
+			}
+		} else {
 			val |= ATTR_SC;
+		}
 	}
 #endif
 
