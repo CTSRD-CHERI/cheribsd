@@ -815,12 +815,12 @@ c18n_free_tcb(struct tcb_wrapper *wrap)
 }
 
 static void *
-create_stk(size_t size)
+create_stk(size_t size, const char *name)
 {
 	char *stk;
 
 	stk = c18n_mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_STACK, -1, 0);
-	(void)msetname(stk, size, "rtld:c18n_stack");
+	(void)msetname(stk, size, name);
 	return (stk + size);
 }
 
@@ -860,7 +860,7 @@ init_stk_table(struct stk_table *table, struct tcb *tcb)
 	 * Create a trusted stack.
 	 */
 	size = C18N_TRUSTED_STACK_SIZE;
-	tf = create_stk(size);
+	tf = create_stk(size, "rtld:c18n:trusted_stack");
 
 	/*
 	 * Record the trusted stack in the stack lookup table.
@@ -920,6 +920,7 @@ static struct stk_table_entry
 get_or_create_untrusted_stk(compart_id_t cid, struct stk_table **tablep)
 {
 	char *stk;
+	char name[128];
 	size_t size;
 	struct tcb *tcb;
 	struct stk_table_entry ret;
@@ -941,7 +942,9 @@ get_or_create_untrusted_stk(compart_id_t cid, struct stk_table **tablep)
 		return (table->entries[cid]);
 
 	size = C18N_STACK_SIZE;
-	stk = create_stk(size);
+	rtld_snprintf(name, sizeof(name), "rtld:c18n:stack:%s",
+	    comparts.data[cid].name);
+	stk = create_stk(size, name);
 
 	table->meta->compart_stk[cid] = (struct stk_table_stk_info) {
 		.size = size,
@@ -1214,7 +1217,7 @@ tramp_pg_new(struct tramp_pg *next)
 
 	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
 	    MAP_ANON, -1, 0);
-	(void)msetname(pg, capacity, "rtld:c18n_tramp");
+	(void)msetname(pg, capacity, "rtld:c18n:tramp");
 	SLIST_NEXT(pg, link) = next;
 	atomic_store_explicit(&pg->size, 0, memory_order_relaxed);
 	pg->capacity = capacity - offsetof(typeof(*pg), trampolines);
@@ -1841,7 +1844,7 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 
 	c18n_stats = c18n_mmap(NULL, sizeof(*c18n_stats),
 	    PROT_READ | PROT_WRITE, fd == -1 ? MAP_ANON : MAP_SHARED, fd, 0);
-	(void)msetname(c18n_stats, sizeof(*c18n_stats), "rtld:c18n_stats");
+	(void)msetname(c18n_stats, sizeof(*c18n_stats), "rtld:c18n:stats");
 	atomic_store_explicit(&c18n_stats->version, RTLD_C18N_STATS_VERSION,
 	    memory_order_release);
 
