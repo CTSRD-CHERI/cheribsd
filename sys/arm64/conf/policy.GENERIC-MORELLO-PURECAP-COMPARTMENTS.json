@@ -1931,6 +1931,22 @@
 				"strvalid.o",
 				"timingsafe_bcmp.o"
 			]
+		},
+		"zlib": {
+			"files": [
+				"adler32.o",
+				"compress.o",
+				"crc32.o",
+				"deflate.o",
+				"inffast.o",
+				"inflate.o",
+				"inftrees.o",
+				"trees.o",
+				"uncompr.o",
+				"zutil.o",
+				"zlib_mod.o",
+				"zcalloc.o"
+			]
 		}
 	}
 }
