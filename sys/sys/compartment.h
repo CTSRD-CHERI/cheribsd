@@ -47,11 +47,11 @@
  */
 #define	COMPARTMENT_FIRST_ID			1
 
-#define	TD_CIDNDX(id)				(id - COMPARTMENT_FIRST_ID)
+#define	COMPARTMENT_TYPE_RESTRICTED		1
+#define	COMPARTMENT_TYPE_EXECUTIVE		2
+#define	COMPARTMENT_TYPE_MAX			COMPARTMENT_TYPE_EXECUTIVE
 
-#define	TRAMPOLINE_TYPE_COMPARTMENT_ENTRY	0
-#define	TRAMPOLINE_TYPE_EXECUTIVE_ENTRY	1
-#define	TRAMPOLINE_TYPE_MAX			TRAMPOLINE_TYPE_EXECUTIVE_ENTRY
+#define	TD_CIDNDX(id)				(id - COMPARTMENT_FIRST_ID)
 
 SYSCTL_DECL(_security_compartment);
 
@@ -66,6 +66,7 @@ struct elf_pcc {
 
 struct elf_compartment {
 	u_long		 id;
+	u_char		 type;
 	const char	*filename;
 	const char	*name;
 	Elf_Addr	 start;

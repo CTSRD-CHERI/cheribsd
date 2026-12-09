@@ -80,16 +80,16 @@ SYSCTL_NODE(_security, OID_AUTO, compartment, CTLFLAG_RD, 0,
 SYSCTL_NODE(_security_compartment, OID_AUTO, counters, CTLFLAG_RD, 0,
     "Counters for compartment trampolines");
 
-unsigned long compartment_trampoline_counters[TRAMPOLINE_TYPE_MAX + 1];
+unsigned long compartment_trampoline_counters[COMPARTMENT_TYPE_MAX + 1];
 
 SYSCTL_ULONG(_security_compartment_counters, OID_AUTO, compartment_entry,
     CTLFLAG_RW,
-    &compartment_trampoline_counters[TRAMPOLINE_TYPE_COMPARTMENT_ENTRY], 0,
+    &compartment_trampoline_counters[COMPARTMENT_TYPE_RESTRICTED], 0,
     "Number of compartment entry calls");
 
 SYSCTL_ULONG(_security_compartment_counters, OID_AUTO, executive_entry,
     CTLFLAG_RW,
-    &compartment_trampoline_counters[TRAMPOLINE_TYPE_EXECUTIVE_ENTRY], 0,
+    &compartment_trampoline_counters[COMPARTMENT_TYPE_EXECUTIVE], 0,
     "Number of executive entry calls");
 #endif
 
@@ -689,14 +689,16 @@ compartment_trampoline_toggle_return_probe(
     struct compartment_trampoline *trampoline, bool enabled)
 {
 #ifdef __aarch64__
+	elf_compartment_t elf_compartment;
 	char *instraddr;
 	uint32_t instr;
 	int64_t imm26;
 	size_t size;
 
+	elf_compartment = trampoline->ct_elf_compartment;
 	instraddr = (char *)&trampoline->ct_code;
 	if (enabled) {
-		if (trampoline->ct_type == TRAMPOLINE_TYPE_EXECUTIVE_ENTRY) {
+		if (elf_compartment->type == COMPARTMENT_TYPE_EXECUTIVE) {
 			imm26 = (ptrdiff_t)(&executive_postcall_branch -
 			    &executive_postcall_nop);
 		} else {
@@ -710,7 +712,7 @@ compartment_trampoline_toggle_return_probe(
 		/* nop */
 		instr = 0xd503201f;
 	}
-	if (trampoline->ct_type == TRAMPOLINE_TYPE_EXECUTIVE_ENTRY) {
+	if (elf_compartment->type == COMPARTMENT_TYPE_EXECUTIVE) {
 		instraddr += &executive_postcall_nop - &executive_code;
 		size = szexecutive_entry_trampoline;
 	} else {
@@ -741,27 +743,34 @@ compartment_trampoline_get_target_address(
 	return ((ptraddr_t)trampoline->ct_func);
 }
 
-void *
-compartment_entry_for_kernel(uintptr_t func)
+static void *
+compartment_entry_for_file(uintptr_t func, linker_file_t lf)
 {
+	char *template;
+	size_t size;
+	u_char type;
 
 	EXECUTIVE_ASSERT();
 
-	if (elf_compartment_isdefault(linker_kernel_file, func)) {
+	type = elf_compartment_gettype(lf, func);
+	if (type != COMPARTMENT_TYPE_EXECUTIVE) {
+		func = cheri_clearperm(func, CHERI_PERM_EXECUTIVE);
+		template = compartment_entry_trampoline;
+		size = szcompartment_entry_trampoline;
+	} else {
 		KASSERT((cheri_getperm(func) & CHERI_PERM_EXECUTIVE) != 0,
 		    ("Executive entry capability %#lp has invalid permissions",
 		     (void *)func));
-
-		return (compartment_trampoline_create(linker_kernel_file,
-		    TRAMPOLINE_TYPE_EXECUTIVE_ENTRY, executive_entry_trampoline,
-		    szexecutive_entry_trampoline, func));
-	} else {
-		func = cheri_clearperm(func, CHERI_PERM_EXECUTIVE);
-		return (compartment_trampoline_create(linker_kernel_file,
-		    TRAMPOLINE_TYPE_COMPARTMENT_ENTRY,
-		    compartment_entry_trampoline,
-		    szcompartment_entry_trampoline, func));
+		template = executive_entry_trampoline;
+		size = szexecutive_entry_trampoline;
 	}
+	return (compartment_trampoline_create(lf, type, template, size, func));
+}
+
+void *
+compartment_entry_for_kernel(uintptr_t func)
+{
+	return (compartment_entry_for_file(func, linker_kernel_file));
 }
 
 void *
@@ -774,11 +783,7 @@ compartment_entry(uintptr_t func)
 	lf = linker_find_file_by_ptr((uintptr_t)func);
 	if (lf == NULL)
 		panic("compartment_entry: unable to find a linker file");
-
-	func = cheri_clearperm(func, CHERI_PERM_EXECUTIVE);
-	return (compartment_trampoline_create(lf,
-	    TRAMPOLINE_TYPE_COMPARTMENT_ENTRY, compartment_entry_trampoline,
-	    szcompartment_entry_trampoline, func));
+	return (compartment_entry_for_file(func, lf));
 }
 
 void *

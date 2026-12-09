@@ -265,10 +265,12 @@ static bool	link_elf_init_pccs(linker_file_t lf, const Elf_Phdr *phtable,
 static bool	link_elf_load_pccs(linker_file_t lf, const Elf_Phdr *phtable,
 		    const Elf_Phdr *phlimit);
 static void	link_elf_compartment_init(elf_compartment_t ec, elf_file_t ef,
-		    u_long id, const char *filename, const char *c18nname,
-		    caddr_t address, size_t size, elf_pcc_t pcc, elf_plt_t plt);
+		    u_long id, u_char type, const char *filename,
+		    const char *c18nname, caddr_t address, size_t size,
+		    elf_pcc_t pcc, elf_plt_t plt);
 static int	link_elf_compartment_init_default(elf_file_t ef, u_long id,
-		    const char *filename, caddr_t address, size_t size);
+		    u_char type, const char *filename, caddr_t address,
+		    size_t size);
 static bool	link_elf_pcc_init(elf_pcc_t pcc, caddr_t base, size_t length);
 static int	link_elf_each_compartment(linker_file_t,
 		  linker_compartment_callback_t, void *);
@@ -883,7 +885,8 @@ elf_init(void *relocbase, ptraddr_t baseend, caddr_t mdp __unused)
 	}
 	if (error == 0) {
 		error = link_elf_compartment_init_default(ef,
-		    COMPARTMENT_FIRST_ID, NULL, ef->address,
+		    COMPARTMENT_FIRST_ID, COMPARTMENT_TYPE_EXECUTIVE, NULL,
+		    ef->address,
 #ifdef RELOCATABLE_KERNEL
 		    -(intptr_t)ef->address
 #else
@@ -1571,8 +1574,9 @@ link_elf_link_preload(linker_class_t cls, const char *filename,
 		}
 	}
 	if (error == 0) {
-		error = link_elf_compartment_init_default(ef, 0, filename,
-		    ef->address, *(size_t *)sizeptr);
+		error = link_elf_compartment_init_default(ef, 0,
+		    COMPARTMENT_TYPE_RESTRICTED, filename, ef->address,
+		    *(size_t *)sizeptr);
 	}
 #endif
 	if (error == 0)
@@ -1690,7 +1694,8 @@ link_elf_init_compartments(linker_file_t lf, const Elf_Phdr *phtable,
 			}
 			link_elf_compartment_init(
 			    &ef->compartments[compartmentii],
-			    ef, (lastidp == NULL) ? 0 : ++lastid, lf->filename,
+			    ef, (lastidp == NULL) ? 0 : ++lastid,
+			    COMPARTMENT_TYPE_RESTRICTED, lf->filename,
 			    ef->c18nstrtab + phdr->p_paddr,
 			    ef->address + phdr->p_vaddr, phdr->p_memsz, pcc,
 			    plt);
@@ -2140,7 +2145,8 @@ link_elf_load_file(linker_class_t cls, const char* filename,
 			goto out;
 		}
 	}
-	if (link_elf_compartment_init_default(ef, 0, lf->filename, ef->address,
+	if (link_elf_compartment_init_default(ef, 0,
+	    COMPARTMENT_TYPE_RESTRICTED, lf->filename, ef->address,
 	    mapsize) != 0) {
 		error = ENOEXEC;
 		goto out;
@@ -2282,8 +2288,8 @@ out:
 }
 
 #ifdef CHERI_COMPARTMENTALIZE_KERNEL
-bool
-elf_compartment_isdefault(linker_file_t lf, uintcap_t ptr)
+static elf_compartment_t
+elf_compartment_find(linker_file_t lf, uintcap_t ptr)
 {
 	elf_file_t ef;
 	unsigned int ii;
@@ -2297,11 +2303,23 @@ elf_compartment_isdefault(linker_file_t lf, uintcap_t ptr)
 	for (ii = 0; ii < ef->ncompartments; ii++) {
 		if ((ptraddr_t)ptr >= ef->compartments[ii].start &&
 		    (ptraddr_t)ptr < ef->compartments[ii].end) {
-			return (false);
+			return (&ef->compartments[ii]);
 		}
 	}
-	return ((ptraddr_t)ptr >= ef->defcompartment.start &&
-	    (ptraddr_t)ptr < ef->defcompartment.end);
+	if ((ptraddr_t)ptr >= ef->defcompartment.start &&
+	    (ptraddr_t)ptr < ef->defcompartment.end) {
+		return (&ef->defcompartment);
+	}
+	return (NULL);
+}
+
+u_char
+elf_compartment_gettype(linker_file_t lf, uintcap_t ptr)
+{
+	elf_compartment_t ec;
+
+	ec = elf_compartment_find(lf, ptr);
+	return (ec->type);
 }
 
 uintptr_t
@@ -3030,8 +3048,8 @@ link_elf_plt_create(elf_file_t ef)
 #ifdef CHERI_COMPARTMENTALIZE_KERNEL
 static void
 link_elf_compartment_init(elf_compartment_t ec, elf_file_t ef, u_long id,
-    const char *filename, const char *c18nname, caddr_t address, size_t size,
-    elf_pcc_t pcc, elf_plt_t plt)
+    u_char type, const char *filename, const char *c18nname, caddr_t address,
+    size_t size, elf_pcc_t pcc, elf_plt_t plt)
 {
 
 	ec->filename = filename;
@@ -3041,6 +3059,7 @@ link_elf_compartment_init(elf_compartment_t ec, elf_file_t ef, u_long id,
 	ec->pcc = pcc;
 	ec->file = ef;
 	ec->plt = plt;
+	ec->type = type;
 	if (id > 0) {
 		ec->id = id;
 	} else {
@@ -3050,7 +3069,7 @@ link_elf_compartment_init(elf_compartment_t ec, elf_file_t ef, u_long id,
 }
 
 static int
-link_elf_compartment_init_default(elf_file_t ef, u_long id,
+link_elf_compartment_init_default(elf_file_t ef, u_long id, u_char type,
     const char *filename, caddr_t address, size_t size)
 {
 	elf_pcc_t defpcc;
@@ -3073,7 +3092,7 @@ link_elf_compartment_init_default(elf_file_t ef, u_long id,
 			defplt = &ef->plts[ii];
 		}
 	}
-	link_elf_compartment_init(&ef->defcompartment, ef, id, filename,
+	link_elf_compartment_init(&ef->defcompartment, ef, id, type, filename,
 	    elf_compartment_defname, address, size, defpcc, defplt);
 	if (defpcc != NULL)
 		defpcc->assigned = true;
