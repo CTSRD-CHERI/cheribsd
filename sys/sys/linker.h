@@ -355,7 +355,7 @@ Elf_Addr elf_relocaddr(linker_file_t _lf, Elf_Addr addr);
  * Compartmentalization-related functions only for use by the compartment API
  * and the MD code.
  */
-bool	elf_compartment_isdefault(linker_file_t lf, uintcap_t ptr);
+u_char	elf_compartment_gettype(linker_file_t lf, uintcap_t ptr);
 uintptr_t elf_compartment_entry(linker_file_t lf, uintcap_t ptr,
 	    elf_compartment_t *dstelf_compartmentp);
 void	elf_linkup_compartments(linker_file_t lf,
