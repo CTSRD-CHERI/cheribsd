@@ -1026,6 +1026,10 @@ dt_module_unload(dtrace_hdl_t *dtp, dt_module_t *dmp)
 	dmp->dm_data_size = 0;
 	dmp->dm_bss_va = 0;
 	dmp->dm_bss_size = 0;
+#if defined(__FreeBSD__)
+	dmp->dm_map_va = 0;
+	dmp->dm_map_size = 0;
+#endif
 
 	if (dmp->dm_extern != NULL) {
 		dt_idhash_destroy(dmp->dm_extern);
@@ -1238,6 +1242,8 @@ dt_module_update(dtrace_hdl_t *dtp, struct kld_file_stat *k_stat)
 		return;
 	}
 	mapbase = (uintptr_t)k_stat->address;
+	dmp->dm_map_va = mapbase;
+	dmp->dm_map_size = k_stat->size;
 	is_elf_obj = (ehdr.e_type == ET_REL);
 	if (is_elf_obj) {
 		dmp->dm_sec_offsets =
@@ -1563,9 +1569,13 @@ dtrace_lookup_by_addr(dtrace_hdl_t *dtp, GElf_Addr addr,
 
 	for (dmp = dt_list_next(&dtp->dt_modlist); dmp != NULL;
 	    dmp = dt_list_next(dmp)) {
+#if defined(__FreeBSD__)
+		if (addr - dmp->dm_map_va < dmp->dm_map_size)
+#else
 		if (addr - dmp->dm_text_va < dmp->dm_text_size ||
 		    addr - dmp->dm_data_va < dmp->dm_data_size ||
 		    addr - dmp->dm_bss_va < dmp->dm_bss_size)
+#endif
 			break;
 	}
 
