@@ -81,10 +81,20 @@ compartment_entries_length:
 	 * stack when we only have the one stack.
 	 */
 
-	/* Save callee-saved registers we'll be using */
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	/*
+	 * Construct the stack frame.
+	 */
+	stp	c29, c30, [csp, #-(CAP_WIDTH * 2)]!
+	mov	c29, csp
+
+	/*
+	 * Push callee-saved registers.
+	 */
 	stp	c19, c20, [csp, #-(CAP_WIDTH * 2)]!
-#endif
+	stp	c21, c22, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c23, c24, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c25, c26, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c27, c28, [csp, #-(CAP_WIDTH * 2)]!
 
 	/*
 	 * Store the caller's current Restricted stack pointer at the bottom of
@@ -116,7 +126,7 @@ compartment_entries_length:
 	 * Push the caller's Restricted stack pointer and the link register onto
 	 * the trusted stack.
 	 */
-	stp	c16, c30, [csp, #-(CAP_WIDTH * 2)]!
+	str	c16, [csp, #-CAP_WIDTH]!
 #endif
 
 .ifc \type,executive
@@ -142,10 +152,6 @@ compartment_entries_length:
 	stp	c6, c7, [csp, #-(CAP_WIDTH * 2)]!
 	stp	c8, c9, [csp, #-(CAP_WIDTH * 2)]!
 
-	/*
-	 * TODO: Clear all registers unused by the stack pointer function.
-	 */
-
 	/* Get or allocate a callee stack. */
 	ldr	c0, \type\()_entry_elf_compartment
 	ldr	w1, \type\()_entry_type
@@ -155,11 +161,6 @@ compartment_entries_length:
 #else
 	blr	c16
 #endif
-
-	/*
-	 * TODO: Clear all registers that could have been set by the stack
-	 * allocating function.
-	 */
 
 	/*
 	 * Load the calee's stack pointer from the bottom of its stack.
@@ -177,7 +178,9 @@ compartment_entries_length:
 	ldp	c2, c3, [csp], #(CAP_WIDTH * 2)
 	ldp	c0, c1, [csp], #(CAP_WIDTH * 2)
 
-	/* Switch to the callee's stack. */
+	/*
+	 * Switch to the callee's stack.
+	 */
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	mov	csp, c16
 #else
@@ -186,8 +189,48 @@ compartment_entries_length:
 .endif
 
 	/*
-	 * TODO: Clear registers not used by the function signature.
+	 * Push the stack frame pointer not to leak it into the callee.
 	 */
+	str	c29, [csp, #-CAP_WIDTH]!
+
+	/*
+	 * Sanitise the register file before branching into the target function.
+	 * XXXKW: Note that the trampoline currently assumes that the caller and
+	 * the the callee don't clear registers themselves. The ABI for
+	 * kernel-c18n could require that for calls that could switch
+	 * compartments. Also, we could skip that for self-transitions.
+	 */
+	/* TODO: r0-r7: clear unused argument registers. */
+	/* TODO: r8: clear the indirect result location register if not used. */
+	/* TODO: r9: clear the variadic args register if not used. */
+	/* r10-r15: clear unused temporary registers. */
+	mov	x10, xzr
+	mov	x11, xzr
+	mov	x12, xzr
+	mov	x13, xzr
+	mov	x14, xzr
+	mov	x15, xzr
+	/* r16-r17: don't clear CIP{0,1} as they refer to RCSP_EL0. */
+	/* r18: don't clear PR as it is used for curthread. */
+#ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	mov	x19, xzr
+	mov	x20, xzr
+#else
+	/* r19-r20: don't clear callee-saved registers used by the trampoline. */
+#endif
+	/* r21-r28: clear unused callee-saved registers. */
+	mov	x21, xzr
+	mov	x22, xzr
+	mov	x23, xzr
+	mov	x24, xzr
+	mov	x25, xzr
+	mov	x26, xzr
+	mov	x27, xzr
+	mov	x28, xzr
+	/* r29: clear the frame pointer */
+	mov	x29, xzr
+	/* r30: don't clear CLR as it's updated by the branching instruction. */
+	/* r31: don't clear CSP as it's not available in the Restricted mode. */
 
 	/*
 	 * Call the target function.
@@ -202,6 +245,11 @@ compartment_entries_length:
 	blrr	c16
 .endif
 #endif
+
+	/*
+	 * Restore the stack frame pointer.
+	 */
+	ldr	c29, [csp], #CAP_WIDTH
 
 	/*
 	 * Store the callee's current Restricted stack pointer at the bottom of
@@ -219,14 +267,6 @@ compartment_entries_length:
 	scvalue	c17, c16, x17
 	str	c16, [c17, #-CAP_WIDTH]
 
-#ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	/*
-	 * Pop the caller's Restricted stack pointer and link register from the
-	 * trusted stack.
-	 */
-	ldp	c16, c30, [csp], #(CAP_WIDTH * 2)
-#endif
-
 	/*
 	 * Restore the caller's current Restricted stack pointer, or normal
 	 * stack pointer for the purecap benchmark ABI. Also restore the link
@@ -236,16 +276,43 @@ compartment_entries_length:
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	mov	csp, c19
 	mov	c30, c20
-	ldp	c19, c20, [csp], #(CAP_WIDTH * 2)
 #else
+	ldr	c16, [csp], #CAP_WIDTH
 	msr	rcsp_el0, c16
 #endif
 
 	/*
-	 * Clear temporary registers.
+	 * Sanitise the register file before branching into the caller.
 	 */
-	mov	x16, xzr
+	/* r19-r28: restore callee-saved registers. */
+	ldp	c27, c28, [csp], #(CAP_WIDTH * 2)
+	ldp	c25, c26, [csp], #(CAP_WIDTH * 2)
+	ldp	c23, c24, [csp], #(CAP_WIDTH * 2)
+	ldp	c21, c22, [csp], #(CAP_WIDTH * 2)
+	ldp	c19, c20, [csp], #(CAP_WIDTH * 2)
+	/* r18: don't update PR as it is used for curthread. */
+	/* r16-17: clear CIP{0,1} as they refer to the callee's stack. */
 	mov	x17, xzr
+	mov	x16, xzr
+	/* r10-r15: clear temporary registers. */
+	mov	x15, xzr
+	mov	x14, xzr
+	mov	x13, xzr
+	mov	x12, xzr
+	mov	x11, xzr
+	mov	x10, xzr
+	/* TODO: r9: clear the variadic args register if not used. */
+	/* TODO: r8: clear the indirect result location register if not used. */
+	/* r2-r7: clear consumed argument registers. */
+	mov	x7, xzr
+	mov	x6, xzr
+	mov	x5, xzr
+	mov	x4, xzr
+	mov	x3, xzr
+	mov	x2, xzr
+	/* TODO: r0-r1: clear unused result registers. */
+	/* r29-r30: restore the stack frame. */
+	ldp	c29, c30, [csp], #(CAP_WIDTH * 2)
 
 	/*
 	 * Return to the caller, possibly in Restricted.
