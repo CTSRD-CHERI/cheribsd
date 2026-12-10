@@ -24,13 +24,6 @@ makeoptions	CHERI_COMPARTMENT_POLICY
 # Compile an IR version of the kernel and kernel modules for analysis
 makeoptions	COMPILE_IR
 
-# Make sure not compile in components that depend on contrib zlib code
-nooptions 	DDB_CTF		# Kernel ELF linker loads CTF data
-nooptions 	GEOM_UZIP	# Read-only compressed disks
-nooptions 	GZIO		# zlib I/O stream support
-nooptions	ZFS		# ZFS support
-nodevice	mxge		# Myricom Myri-10G 10GbE NIC
-
 # Do not compile in the em driver that we dynamically load.
 nodevice	em
 

@@ -8,7 +8,9 @@
 			"compartment_machdep.o",
 			"cpu_errata.o",
 			"cpu_feat.o",
+			"efirt.o",
 			"efirt_machdep.o",
+			"efirt_support.o",
 			"elf_machdep.o",
 			"exception.o",
 			"exec_machdep.o",
@@ -516,8 +518,6 @@
 				"ed25519_ref10.o",
 				"efidev.o",
 				"efifb.o",
-				"efirt.o",
-				"efirt_support.o",
 				"efirtc.o",
 				"ehci.o",
 				"ehci_mv.o",
@@ -1930,6 +1930,22 @@
 				"strtouq.o",
 				"strvalid.o",
 				"timingsafe_bcmp.o"
+			]
+		},
+		"zlib": {
+			"files": [
+				"adler32.o",
+				"compress.o",
+				"crc32.o",
+				"deflate.o",
+				"inffast.o",
+				"inflate.o",
+				"inftrees.o",
+				"trees.o",
+				"uncompr.o",
+				"zutil.o",
+				"zlib_mod.o",
+				"zcalloc.o"
 			]
 		}
 	}

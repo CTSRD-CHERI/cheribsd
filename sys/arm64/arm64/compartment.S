@@ -59,19 +59,28 @@ compartment_entries_length:
 	.section .rodata; .globl sym; .p2align 4; .type sym,#object; sym:
 
 .macro template_entry_trampoline type
-\type\()_entry_id:
-	.quad		0
-\type\()_entry_type:
+\type\()_start:
+\type\()_type:
 	.word		0
+#ifdef KDTRACE_HOOKS
+\type\()_probes_enabled:
+	.word		0
+#endif
 	.p2align 4
-\type\()_entry_func:
+\type\()_elf_compartment:
 	.chericap	0
-\type\()_entry_stackptr_func:
+\type\()_func:
 	.chericap	0
+\type\()_precall_func:
+	.chericap	0
+#ifdef KDTRACE_HOOKS
+\type\()_postcall_func:
+	.chericap	0
+#endif
 	/* sizeof(RB_ENTRY(compartment_trampoline)) */
 \type\()_node:
 	.space		48
-
+\type\()_code:
 	/*
 	 * The trampoline uses r16-17 as scratch registers, as in PLT code.
 	 *
@@ -81,10 +90,20 @@ compartment_entries_length:
 	 * stack when we only have the one stack.
 	 */
 
-	/* Save callee-saved registers we'll be using */
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	/*
+	 * Construct the stack frame.
+	 */
+	stp	c29, c30, [csp, #-(CAP_WIDTH * 2)]!
+	mov	c29, csp
+
+	/*
+	 * Push callee-saved registers.
+	 */
 	stp	c19, c20, [csp, #-(CAP_WIDTH * 2)]!
-#endif
+	stp	c21, c22, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c23, c24, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c25, c26, [csp, #-(CAP_WIDTH * 2)]!
+	stp	c27, c28, [csp, #-(CAP_WIDTH * 2)]!
 
 	/*
 	 * Store the caller's current Restricted stack pointer at the bottom of
@@ -116,7 +135,7 @@ compartment_entries_length:
 	 * Push the caller's Restricted stack pointer and the link register onto
 	 * the trusted stack.
 	 */
-	stp	c16, c30, [csp, #-(CAP_WIDTH * 2)]!
+	str	c16, [csp, #-CAP_WIDTH]!
 #endif
 
 .ifc \type,executive
@@ -132,7 +151,11 @@ compartment_entries_length:
 	ldr	c16, [c16]
 	mov	csp, c16
 #endif
-.else
+.endif
+
+#ifndef KDTRACE_HOOKS
+.ifc \type,compartment
+#endif
 	/*
 	 * Push function arguments.
 	 */
@@ -143,23 +166,21 @@ compartment_entries_length:
 	stp	c8, c9, [csp, #-(CAP_WIDTH * 2)]!
 
 	/*
-	 * TODO: Clear all registers unused by the stack pointer function.
+	 * Use the pre-call callback for restricted compartments regardless of
+	 * the kernel configuration and for executive compartments if DTrace
+	 * is enabled.
 	 */
-
-	/* Get or allocate a callee stack. */
-	ldr	x0, \type\()_entry_id
-	ldr	w1, \type\()_entry_type
-	ldr	c16, \type\()_entry_stackptr_func
+	adr	c0, \type\()_start
+	mov	c1, c29
+	ldr	c16, \type\()_precall_func
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	blr	x16
 #else
 	blr	c16
 #endif
-
-	/*
-	 * TODO: Clear all registers that could have been set by the stack
-	 * allocating function.
-	 */
+#ifndef KDTRACE_HOOKS
+.endif
+#endif
 
 	/*
 	 * Load the calee's stack pointer from the bottom of its stack.
@@ -168,6 +189,9 @@ compartment_entries_length:
 	scvalue	c16, c0, x16
 	ldr	c16, [c16, #-CAP_WIDTH]
 
+#ifndef KDTRACE_HOOKS
+.ifc \type,compartment
+#endif
 	/*
 	 * Pop function arguments.
 	 */
@@ -176,8 +200,14 @@ compartment_entries_length:
 	ldp	c4, c5, [csp], #(CAP_WIDTH * 2)
 	ldp	c2, c3, [csp], #(CAP_WIDTH * 2)
 	ldp	c0, c1, [csp], #(CAP_WIDTH * 2)
+#ifndef KDTRACE_HOOKS
+.endif
+#endif
 
-	/* Switch to the callee's stack. */
+.ifc \type,compartment
+	/*
+	 * Switch to the callee's stack.
+	 */
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	mov	csp, c16
 #else
@@ -186,13 +216,53 @@ compartment_entries_length:
 .endif
 
 	/*
-	 * TODO: Clear registers not used by the function signature.
+	 * Push the stack frame pointer not to leak it into the callee.
 	 */
+	str	c29, [csp, #-CAP_WIDTH]!
+
+	/*
+	 * Sanitise the register file before branching into the target function.
+	 * XXXKW: Note that the trampoline currently assumes that the caller and
+	 * the the callee don't clear registers themselves. The ABI for
+	 * kernel-c18n could require that for calls that could switch
+	 * compartments. Also, we could skip that for self-transitions.
+	 */
+	/* TODO: r0-r7: clear unused argument registers. */
+	/* TODO: r8: clear the indirect result location register if not used. */
+	/* TODO: r9: clear the variadic args register if not used. */
+	/* r10-r15: clear unused temporary registers. */
+	mov	x10, xzr
+	mov	x11, xzr
+	mov	x12, xzr
+	mov	x13, xzr
+	mov	x14, xzr
+	mov	x15, xzr
+	/* r16-r17: don't clear CIP{0,1} as they refer to RCSP_EL0. */
+	/* r18: don't clear PR as it is used for curthread. */
+#ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	mov	x19, xzr
+	mov	x20, xzr
+#else
+	/* r19-r20: don't clear callee-saved registers used by the trampoline. */
+#endif
+	/* r21-r28: clear unused callee-saved registers. */
+	mov	x21, xzr
+	mov	x22, xzr
+	mov	x23, xzr
+	mov	x24, xzr
+	mov	x25, xzr
+	mov	x26, xzr
+	mov	x27, xzr
+	mov	x28, xzr
+	/* r29: clear the frame pointer */
+	mov	x29, xzr
+	/* r30: don't clear CLR as it's updated by the branching instruction. */
+	/* r31: don't clear CSP as it's not available in the Restricted mode. */
 
 	/*
 	 * Call the target function.
 	 */
-	ldr	c16, \type\()_entry_func
+	ldr	c16, \type\()_func
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	blr	x16
 #else
@@ -202,6 +272,11 @@ compartment_entries_length:
 	blrr	c16
 .endif
 #endif
+
+	/*
+	 * Restore the stack frame pointer.
+	 */
+	ldr	c29, [csp], #CAP_WIDTH
 
 	/*
 	 * Store the callee's current Restricted stack pointer at the bottom of
@@ -219,12 +294,14 @@ compartment_entries_length:
 	scvalue	c17, c16, x17
 	str	c16, [c17, #-CAP_WIDTH]
 
-#ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+#ifdef KDTRACE_HOOKS
 	/*
-	 * Pop the caller's Restricted stack pointer and link register from the
-	 * trusted stack.
+	 * A placeholder nop to patch when a cbt probe is enabled for this
+	 * trampoline.
 	 */
-	ldp	c16, c30, [csp], #(CAP_WIDTH * 2)
+\type\()_postcall_nop:
+	nop
+\type\()_postcall_return:
 #endif
 
 	/*
@@ -236,16 +313,43 @@ compartment_entries_length:
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	mov	csp, c19
 	mov	c30, c20
-	ldp	c19, c20, [csp], #(CAP_WIDTH * 2)
 #else
+	ldr	c16, [csp], #CAP_WIDTH
 	msr	rcsp_el0, c16
 #endif
 
 	/*
-	 * Clear temporary registers.
+	 * Sanitise the register file before branching into the caller.
 	 */
-	mov	x16, xzr
+	/* r19-r28: restore callee-saved registers. */
+	ldp	c27, c28, [csp], #(CAP_WIDTH * 2)
+	ldp	c25, c26, [csp], #(CAP_WIDTH * 2)
+	ldp	c23, c24, [csp], #(CAP_WIDTH * 2)
+	ldp	c21, c22, [csp], #(CAP_WIDTH * 2)
+	ldp	c19, c20, [csp], #(CAP_WIDTH * 2)
+	/* r18: don't update PR as it is used for curthread. */
+	/* r16-17: clear CIP{0,1} as they refer to the callee's stack. */
 	mov	x17, xzr
+	mov	x16, xzr
+	/* r10-r15: clear temporary registers. */
+	mov	x15, xzr
+	mov	x14, xzr
+	mov	x13, xzr
+	mov	x12, xzr
+	mov	x11, xzr
+	mov	x10, xzr
+	/* TODO: r9: clear the variadic args register if not used. */
+	/* TODO: r8: clear the indirect result location register if not used. */
+	/* r2-r7: clear consumed argument registers. */
+	mov	x7, xzr
+	mov	x6, xzr
+	mov	x5, xzr
+	mov	x4, xzr
+	mov	x3, xzr
+	mov	x2, xzr
+	/* TODO: r0-r1: clear unused result registers. */
+	/* r29-r30: restore the stack frame. */
+	ldp	c29, c30, [csp], #(CAP_WIDTH * 2)
 
 	/*
 	 * Return to the caller, possibly in Restricted.
@@ -255,7 +359,32 @@ compartment_entries_length:
 #else
 	retr	c30
 #endif
+#ifdef KDTRACE_HOOKS
+\type\()_postcall_branch:
+	/*
+	 * Push the function result.
+	 */
+	stp	c0, c1, [csp, #-(CAP_WIDTH * 2)]!
+
+	adr	c0, \type\()_start
+	mov	c1, c29
+	ldr	c16, \type\()_postcall_func
+#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	blr	x16
+#else
+	blr	c16
+#endif
+
+	/*
+	 * Pop the function result.
+	 */
+	ldp	c0, c1, [csp], #(CAP_WIDTH * 2)
+	b	\type\()_postcall_return
+#endif
 	.p2align 4
+	.global	\type\()_code
+	.global	\type\()_postcall_branch
+	.global	\type\()_postcall_nop
 .endmacro
 
 TRAMPOLINECODE(compartment_entry_trampoline)

@@ -141,6 +141,10 @@ typedef struct dt_module {
 	GElf_Xword dm_data_size; /* size in bytes of data section */
 	GElf_Addr dm_bss_va;	/* virtual address of BSS */
 	GElf_Xword dm_bss_size;	/* size in bytes of BSS */
+#ifdef __FreeBSD__
+	GElf_Addr dm_map_va;	/* virtual address of base address */
+	GElf_Xword dm_map_size;	/* size in bytes of the image */
+#endif
 	dt_idhash_t *dm_extern;	/* external symbol definitions */
 #ifndef illumos
 	caddr_t dm_reloc_offset;	/* Symbol relocation offset. */
