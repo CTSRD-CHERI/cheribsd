@@ -1,10 +1,5 @@
 {
     "compartments": {
-        "efirt": {
-            "files": [
-                "efirt_support.o"
-            ]
-        },
         "compart_3": {
             "symbols": [
                 "critical_exit_preempt"
