@@ -6,7 +6,7 @@
 [subrepo]
 	remote = https://github.com/CTSRD-CHERI/zfs.git
 	branch = cheri-hybrid
-	commit = 8ef60fd3d419f362bf49ec165e9a82a6a799d7e5
-	parent = a461cc24e70cbaec48b3a354d00726bc36a8776a
+	commit = c4469cc5a74ea083954f7ddb6822b16328d28493
+	parent = 4d7bb1a998a279e1a5d410ffcdec1436136f3982
 	method = merge
 	cmdver = 0.4.6
