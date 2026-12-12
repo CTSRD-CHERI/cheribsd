@@ -586,6 +586,7 @@ MAN=	aac.4 \
 	syncer.4 \
 	syscons.4 \
 	sysmouse.4 \
+	${_tagscan}.4 \
 	tap.4 \
 	tarfs.4 \
 	targ.4 \
@@ -976,6 +977,10 @@ _aw_spi.4=	aw_spi.4
 _aw_syscon.4=	aw_syscon.4
 _cgem.4=	cgem.4
 MLINKS+=cgem.4 if_cgem.4
+.endif
+
+.if ${MACHINE_CPU:Mcheri}
+_tagscan.4=       tagscan.4
 .endif
 
 .if empty(MAN_ARCH) || ${MAN_ARCH} == "all"
