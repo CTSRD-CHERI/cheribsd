@@ -1188,6 +1188,11 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 	dbg("initializing initial thread local storage");
 	allocate_initial_tls(globallist_curr(TAILQ_FIRST(&obj_list)));
 
+#ifdef CHERI_LIB_C18N
+	if (C18N_ENABLED)
+		c18n_init3();
+#endif
+
 	dbg("initializing key program variables");
 	set_program_var("__progname", argv[0] != NULL ? basename(argv[0]) : "");
 	set_program_var("environ", env);
@@ -6235,14 +6240,23 @@ tls_get_slot_slow(struct tcb *tcb, int index, bool locked)
 #ifdef TLS_TGOT
 	struct dtv_defer_slot *defer, *ndefer;
 #endif
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+	bool is_compart = C18N_ENABLED && is_compart_tcb(tcb);
+#endif
 
 	dtv = tcb->tcb_dtv;
 	/* Check dtv generation in case new modules have arrived */
 	if (dtv->dtv_gen != tls_dtv_generation) {
 		if (!locked)
 			wlock_acquire(rtld_bind_lock, &lockstate);
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+		newdtv = (is_compart ? c18n_calloc : xcalloc)(1,
+		    sizeof(struct dtv) + tls_max_index *
+		    sizeof(struct dtv_slot));
+#else
 		newdtv = xcalloc(1, sizeof(struct dtv) + tls_max_index *
 		    sizeof(struct dtv_slot));
+#endif
 		to_copy = dtv->dtv_size;
 		if (to_copy > tls_max_index)
 			to_copy = tls_max_index;
@@ -6261,10 +6275,19 @@ tls_get_slot_slow(struct tcb *tcb, int index, bool locked)
 			free(dtv->dtv_defer);
 		}
 #endif
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+		(is_compart ? c18n_free : free)(dtv);
+#else
 		free(dtv);
+#endif
 		if (!locked)
 			lock_release(rtld_bind_lock, &lockstate);
 		dtv = tcb->tcb_dtv = newdtv;
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+		if (is_compart)
+			__containerof(tcb, struct compart_tcb,
+			    header)->tcb->tcb_dtv = c18n_make_ro(dtv);
+#endif
 	}
 
 	return (&dtv->dtv_slots[index - 1]);
@@ -6375,6 +6398,19 @@ tls_get_tgot(struct tcb *tcb, int index)
 {
 	struct dtv *dtv;
 
+#if defined(CHERI_LIB_C18N) && !defined(TLS_TGOT_COMPAT)
+	if (C18N_ENABLED && is_compart_tcb(tcb)) {
+		RtldLockState lockstate;
+		char *tgot;
+
+		/* A signal can replace the private DTV during resolution. */
+		wlock_acquire(rtld_bind_lock, &lockstate);
+		tgot = tls_get_tgot_slow(tcb, index, &lockstate);
+		lock_release(rtld_bind_lock, &lockstate);
+		return (tgot);
+	}
+#endif
+
 	dtv = tcb->tcb_dtv;
 	/* Check dtv generation in case new modules have arrived */
 	if (__predict_true(dtv->dtv_gen == tls_dtv_generation &&
@@ -6397,6 +6433,35 @@ tls_get_addr_common(struct tcb *tcb, int index, size_t offset)
 	return (p + offset);
 #endif
 }
+
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+void *
+tls_get_addr_compart(struct tcb *supplied, int index, size_t offset)
+{
+	RtldLockState lockstate;
+	struct stk_table *table;
+	compart_id_t caller;
+
+	caller = index_to_cid(get_trusted_stk()->caller);
+	if (caller <= SYSLIB_COMPART_ID) {
+		rtld_require(cheri_is_equal_exact(supplied, _tcb_get()),
+		    "c18n: Unexpected canonical TCB");
+	} else {
+		wlock_acquire(rtld_bind_lock, &lockstate);
+		table = get_stk_table();
+		rtld_require(caller < table->meta->capacity,
+		    "c18n: Unexpected caller " C18N_COMPART_ID_FORMAT,
+		    caller);
+		rtld_require(supplied != NULL &&
+		    cheri_is_equal_exact(supplied, table->entries[caller].tcb),
+		    "c18n: Unexpected TCB from caller " C18N_COMPART_ID_FORMAT,
+		    caller);
+		supplied = &table->meta->compart_stk[caller].ctcb->header;
+		lock_release(rtld_bind_lock, &lockstate);
+	}
+	return (tls_get_addr_common(supplied, index, offset));
+}
+#endif
 
 #ifdef TLS_TGOT_COMPAT
 void *
@@ -6618,6 +6683,159 @@ free_tls(void *tcb, size_t tcbsize, size_t tcbalign)
 	free(dtv);
 	free(get_tls_block_ptr(tcb, tcbsize, tcbalign));
 }
+
+#ifdef CHERI_LIB_C18N
+static bool
+compart_has_tgot_entries(compart_id_t cid, const Obj_Entry *obj)
+{
+	if (obj->default_compart_id == cid)
+		return (true);
+
+	for (size_t i = 0; i < obj->ncomparts; ++i) {
+		const Compart_Entry *com = &obj->comparts[i];
+		if (com->compart_id == cid &&
+		    (ptraddr_t)obj->tgotinit <= com->start &&
+		    com->end <= (ptraddr_t)obj->tgotinit + obj->tgotsize)
+			return (true);
+	}
+	return (false);
+}
+
+static char *
+allocate_compart_obj_tgot(compart_id_t cid, struct tcb *tcb, Obj_Entry *obj,
+    RtldLockState *lockstate)
+{
+	char *src, *addr;
+	size_t offset;
+
+	/*
+	 * Recurse to get the canonical TGOT, then filter.
+	 */
+	src = tls_get_tgot_slow(_tcb_get(), obj->tlsindex, lockstate);
+
+	/* If there is no static TGOT, create a dynamic one. */
+	if (obj->tgotoffset == 0)
+		addr = c18n_malloc_aligned(obj->tgotsize, obj->tgotalign,
+		    obj->tgotpoffset);
+	else
+		addr = cheri_bounds_set((char *)tcb + obj->tgotoffset,
+		    obj->tgotsize);
+	memset(addr, 0, obj->tgotsize);
+
+	/*
+	 * Copy the TGOT entries of the requested compartment.
+	 *
+	 * XXX: The exact range of TGOT entries for the default compartment is
+	 * unavailable, so all entries have to be copied.
+	 */
+	if (obj->default_compart_id == cid)
+		memcpy(addr, src, obj->tgotsize);
+	else
+		for (size_t i = 0; i < obj->ncomparts; ++i) {
+			Compart_Entry *com = &obj->comparts[i];
+			if (com->compart_id != cid ||
+			    (ptraddr_t)obj->tgotinit > com->start ||
+			    (ptraddr_t)obj->tgotinit + obj->tgotsize < com->end)
+				continue;
+
+			offset = com->start - (ptraddr_t)obj->tgotinit;
+			memcpy(addr + offset, src + offset,
+			    com->end - com->start);
+		}
+
+	return (addr);
+}
+
+/*
+ * The compartment TCB is not inserted into the global list and so does not
+ * participate in distribute_static_tgot. Consequently, its dtv_defer field is
+ * always NULL. Slow-path TLS resolution authenticates the caller's compartment
+ * ID, resolve against the canonical TCB, and safely update the compartment's
+ * DTV through RTLD's private writable handle.
+ */
+struct tcb *
+allocate_compart_tls(compart_id_t cid, struct compart_tcb **ctcbp,
+    size_t tcbsize, size_t tcbalign, RtldLockState *lockstate)
+{
+	Obj_Entry *obj;
+	char *tls_block;
+	struct dtv *dtv;
+	struct tcb *tcb;
+	size_t extra_size, maxalign, pre_size, tls_block_size;
+	size_t tgot_init_align;
+	char *tgot;
+
+	assert(tcbsize >= TLS_TCB_SIZE);
+	maxalign = rtld_max(tcbalign, tgot_static_max_align);
+	tgot_init_align = rtld_max(obj_main->tgotalign, 1);
+
+	/* Compute fragments sizes. */
+	extra_size = tcbsize - TLS_TCB_SIZE;
+	tls_block_size = tcbsize;
+	pre_size = roundup2(tls_block_size, tgot_init_align) - tls_block_size;
+	tls_block_size += pre_size + tgot_static_space - TLS_TCB_SIZE;
+
+	/* Allocate whole TLS block */
+	tls_block = c18n_malloc_aligned(tls_block_size, maxalign, 0);
+	tcb = (struct tcb *)(tls_block + pre_size + extra_size);
+
+	dtv = c18n_calloc(1, sizeof(struct dtv) + tls_max_index *
+		sizeof(struct dtv_slot));
+	tcb->tcb_dtv = c18n_make_ro(dtv);
+	dtv->dtv_gen = tls_dtv_generation;
+	dtv->dtv_size = tls_max_index;
+
+	*ctcbp = c18n_malloc(sizeof(**ctcbp));
+	**ctcbp = (struct compart_tcb) {
+		.header = {
+			.tcb_dtv = dtv,
+			.tcb_thread = compart_tcb_marker,
+		},
+		.tcb = tcb,
+		.cid = cid,
+	};
+
+	TAILQ_FOREACH(obj, &obj_list, next) {
+		if (obj->marker)
+			continue;
+		/* Skip if object does not use TLS */
+		if (obj->tlsindex == 0)
+			continue;
+		/* Skip if compartment has no TGOT entries in this object */
+		if (compart_has_tgot_entries(cid, obj))
+			tgot = allocate_compart_obj_tgot(cid, tcb, obj,
+			    lockstate);
+		else
+			tgot = NULL;
+
+		dtv->dtv_slots[obj->tlsindex - 1] = (struct dtv_slot) {
+			.dtvs_tgot = tgot
+		};
+	}
+
+	return (c18n_make_ro(tcb));
+}
+
+void
+free_compart_tls(struct compart_tcb *ctcb)
+{
+	struct dtv *dtv;
+
+	if (ctcb == NULL)
+		return;
+
+	dtv = ctcb->header.tcb_dtv;
+	for (size_t i = 0; i < dtv->dtv_size; ++i) {
+		char *tgot = dtv->dtv_slots[i].dtvs_tgot;
+		if (tgot != NULL && !cheri_is_subset(tgot, ctcb->tcb))
+			c18n_free(tgot);
+	}
+	c18n_free(dtv);
+
+	c18n_free(get_tls_block_ptr(ctcb->tcb, TLS_TCB_SIZE, TLS_TCB_ALIGN));
+	c18n_free(ctcb);
+}
+#endif
 
 #endif /* defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT) */
 
@@ -7064,6 +7282,23 @@ allocate_module_tgot(struct tcb *tcb, int index, RtldLockState *lockstate)
 		rtld_die();
 	}
 
+#if defined(CHERI_LIB_C18N) && defined(TLS_TGOT) && !defined(TLS_TGOT_COMPAT)
+	if (C18N_ENABLED && is_compart_tcb(tcb)) {
+		struct compart_tcb *ctcb;
+		compart_id_t cid;
+
+		ctcb = __containerof(tcb, struct compart_tcb, header);
+		cid = ctcb->cid;
+
+		rtld_require(compart_has_tgot_entries(cid, obj),
+		    "c18n: Unauthorized TLS access by compartment %u "
+		    "(index %d)", cid, index);
+
+		return (allocate_compart_obj_tgot(cid, ctcb->tcb, obj,
+		    lockstate));
+	}
+#endif
+
 	if (obj->tgot_static) {
 #ifndef TLS_TGOT_COMPAT
 		p = (char *)tcb + obj->tgotoffset;
@@ -7285,7 +7520,7 @@ _rtld_free_tls(void *tcb, size_t tcbsize, size_t tcbalign)
 	wlock_acquire(rtld_bind_lock, &lockstate);
 #ifdef CHERI_LIB_C18N
 	if (C18N_ENABLED)
-		c18n_free_tcb();
+		tcb = c18n_free_tcb(tcb);
 #endif
 	free_tls(tcb, tcbsize, tcbalign);
 	lock_release(rtld_bind_lock, &lockstate);
@@ -7338,7 +7573,7 @@ c18n_setup_compartments(Obj_Entry *obj, const char *name, int flags)
 	if (obj->ncomparts == 0)
 		return;
 
-	obj->comparts = xcalloc(obj->ncomparts, sizeof(*obj->comparts));
+	obj->comparts = c18n_calloc(obj->ncomparts, sizeof(*obj->comparts));
 	compart = obj->comparts;
 	for (ph = obj->phdr; ph < obj->phdr + obj->phnum; ph++) {
 		switch (ph->p_type) {
@@ -7350,12 +7585,12 @@ c18n_setup_compartments(Obj_Entry *obj, const char *name, int flags)
 			compart->end = compart->start + ph->p_memsz;
 
 			len = strlen(name) + 1 + strlen(compart->name) + 1;
-			compart_name = malloc(len);
+			compart_name = c18n_malloc(len);
 			rtld_snprintf(compart_name, len, "%s:%s", name,
 			    compart->name);
 			compart->compart_id =
 			    compart_id_allocate(compart_name, flags);
-			free(compart_name);
+			c18n_free(compart_name);
 			compart++;
 			break;
 		}
