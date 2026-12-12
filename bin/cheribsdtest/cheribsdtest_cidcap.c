@@ -35,9 +35,19 @@
 
 #include <cheri/cidcap.h>
 
+#include <unistd.h>
+
 #include "cheribsdtest.h"
 
 #ifdef CHERI_PERM_COMPARTMENT_ID
+
+static const char *
+skip_need_userspace_root_caps(const struct cheri_test *ctp __unused)
+{
+	if (!feature_present("userspace_root_caps"))
+		return ("Kernel does not expose userspace roots");
+	return (NULL);
+}
 
 static uintcap_t
 get_cidcap_sysctl(void)
@@ -100,7 +110,8 @@ check_cidcap(uintcap_t cidcap, size_t base, size_t length, size_t offset)
 		cheribsdtest_failure_errx("tag %jx (expected 1)", v);
 }
 
-CHERIBSDTEST(cidcap_sysctl, "Retrieve cidcap using sysctl(3)")
+CHERIBSDTEST(cidcap_sysctl, "Retrieve cidcap using sysctl(3)",
+    .ct_check_skip = skip_need_userspace_root_caps)
 {
 	uintcap_t cidcap;
 

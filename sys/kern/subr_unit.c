@@ -161,6 +161,8 @@ mtx_assert(struct mtx *mp, int flag)
 #define CTASSERT(foo)
 #define WITNESS_WARN(flags, lock, fmt, ...)	(void)0
 
+int alloc_unr_specific(struct unrhdr *uh, u_int item);
+
 #endif /* USERLAND */
 
 /*
@@ -288,6 +290,11 @@ next_iter_unrl(struct unrhdr *uh, struct unrhdr_iter *iter)
 	}
 
 	for (;;) {
+		if (up == NULL) {
+			iter->ipos = -1;
+			iter->upos = uh;
+			return;
+		}
 		if (y + 1 < iter->upos_first_item + up->len) {
 			if (up->ptr == uh) {
 				iter->ipos = y + 1;
@@ -306,11 +313,6 @@ next_iter_unrl(struct unrhdr *uh, struct unrhdr_iter *iter)
 		iter->upos_first_item += up->len;
 		y = iter->upos_first_item - 1;
 		up = iter->upos = TAILQ_NEXT((struct unr *)iter->upos, list);
-		if (iter->upos == NULL) {
-			iter->ipos = -1;
-			iter->upos = uh;
-			return;
-		}
 	}
 }
 
@@ -524,6 +526,21 @@ clear_unrhdr(struct unrhdr *uh)
 	init_unrhdr(uh, uh->low, uh->high, uh->mtx);
 
 	check_unrhdr(uh, __LINE__);
+}
+
+void
+copy_unhdr(struct unrhdr *src, struct unrhdr *dst, struct mtx *mutex)
+{
+	int v;
+	void *iter;
+
+	/* Might we want a UNR_SHARE_MTX? */
+	init_unrhdr(dst, src->low, src->high, mutex);
+
+	iter = create_iter_unr(src);
+	while ((v = next_iter_unr(iter)) != -1)
+		alloc_unr_specific(dst, v);
+	free_iter_unr(iter);
 }
 
 /*
@@ -1262,9 +1279,49 @@ again:
 }
 
 static void
+test_iter_trivial(void)
+{
+	struct unrhdr *uh;
+	void *ihandle;
+	uh = new_unrhdr(TBASE, INT_MAX, NULL);
+	int i, v, x, res;
+
+	res = 0;
+	for (i = 0; i < XSIZE; i++) {
+		x = alloc_unr(uh);
+		if (x != i + TBASE) {
+			VPRINTF("alloc_unr_specific failed %d %d\n", x,
+			    i + TBASE);
+			res = 1;
+		}
+	}
+	ihandle = create_iter_unr(uh);
+	i = 0;
+	while ((v = next_iter_unr(ihandle)) != -1) {
+		x = i + TBASE;
+		if (x != v) {
+			VPRINTF("iter %d: iter %d != %d\n", i, v, x);
+			if (res == 0) {
+				if (verbose)
+					print_unrhdr(uh);
+				res = 1;
+			}
+		} else {
+			VPRINTF("iter %d: val %d\n", i, v);
+		}
+		i++;
+	}
+	free_iter_unr(ihandle);
+	clean_unrhdr(uh);
+	clear_unrhdr(uh);
+	delete_unrhdr(uh);
+	exit(res);
+}
+
+static void
 usage(char **argv)
 {
-	printf("%s [-h] [-i] [-r REPETITIONS] [-v]\n", argv[0]);
+	printf("%s [-h] [-i|-I] [-r REPETITIONS] [-v]\n", argv[0]);
 }
 
 int
@@ -1276,15 +1333,19 @@ main(int argc, char **argv)
 	long reps = 1, m;
 	int ch;
 	u_int i;
-	bool testing_iter;
+	bool testing_iter, testing_iter_trivial;
 
 	verbose = false;
 	testing_iter = false;
+	testing_iter_trivial = false;
 
-	while ((ch = getopt(argc, argv, "hir:v")) != -1) {
+	while ((ch = getopt(argc, argv, "hiIr:v")) != -1) {
 		switch (ch) {
 		case 'i':
 			testing_iter = true;
+			break;
+		case 'I':
+			testing_iter_trivial = true;
 			break;
 		case 'r':
 			errno = 0;
@@ -1309,6 +1370,9 @@ main(int argc, char **argv)
 
 	if (testing_iter)
 		test_iter();
+
+	if (testing_iter_trivial)
+		test_iter_trivial();
 
 	uh = new_unrhdr(0, count - 1, NULL);
 	print_unrhdr(uh);
