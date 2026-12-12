@@ -913,15 +913,31 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 	ld_c18n_disable_env = ld_get_env_var(LD_C18N_DISABLE);
 	ld_c18n_enable_env = ld_get_env_var(LD_C18N_ENABLE);
 
+#ifdef C18N_NO_FAST_PATH_SUPPORT
 	ld_c18n_no_fast_path = ld_get_env_var(LD_C18N_NO_FAST_PATH);
+#endif
+#ifdef C18N_SIMULATED_OVERHEAD_SUPPORT
 	ld_c18n_overhead = ld_get_env_var(LD_C18N_OVERHEAD);
+#endif
+#ifdef C18N_STATS_FILE_SUPPORT
 	ld_c18n_stats = ld_get_env_var(LD_C18N_STATS);
+#endif
+#ifdef C18N_SWITCH_COUNT_SUPPORT
 	ld_c18n_switch_count = ld_get_env_var(LD_C18N_SWITCH_COUNT);
+#endif
+#ifdef C18N_UTRACE_SUPPORT
 	ld_c18n_utrace = ld_get_env_var(LD_UTRACE_C18N);
+#endif
 
+#ifdef C18N_EXPERIMENTAL_POLICY_SUPPORT
 	ld_c18n_policy = ld_get_env_var(LD_C18N_POLICY);
+#endif
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 	ld_c18n_sig = ld_get_env_var(LD_C18N_SIG);
+#endif
+#ifdef C18N_EXPERIMENTAL_UNWIND_SUPPORT
 	ld_c18n_unwind = ld_get_env_var(LD_C18N_UNWIND);
+#endif
 	/*
 	 * DISABLE takes precedence over ENABLE.
 	 */
@@ -941,9 +957,30 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 #endif
 #ifdef CHERI_LIB_C18N
 	    || ld_c18n_disable_env || ld_c18n_enable_env
-	    || ld_c18n_no_fast_path || ld_c18n_overhead || ld_c18n_stats ||
-	    ld_c18n_switch_count || ld_c18n_utrace
-	    || ld_c18n_policy || ld_c18n_sig || ld_c18n_unwind
+#ifdef C18N_NO_FAST_PATH_SUPPORT
+	    || ld_c18n_no_fast_path
+#endif
+#ifdef C18N_SIMULATED_OVERHEAD_SUPPORT
+	    || ld_c18n_overhead
+#endif
+#ifdef C18N_STATS_FILE_SUPPORT
+	    || ld_c18n_stats
+#endif
+#ifdef C18N_SWITCH_COUNT_SUPPORT
+	    || ld_c18n_switch_count
+#endif
+#ifdef C18N_UTRACE_SUPPORT
+	    || ld_c18n_utrace
+#endif
+#ifdef C18N_EXPERIMENTAL_POLICY_SUPPORT
+	    || ld_c18n_policy
+#endif
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
+	    || ld_c18n_sig
+#endif
+#ifdef C18N_EXPERIMENTAL_UNWIND_SUPPORT
+	    || ld_c18n_unwind
+#endif
 #endif
 	    ;
 	if (!ld_tracing)
@@ -1807,11 +1844,13 @@ digest_dynamic1(Obj_Entry *obj, int early, const Elf_Dyn **dyn_rpath,
 #endif
 
 #ifdef CHERI_LIB_C18N
+#ifdef C18N_EXPERIMENTAL_SIGNATURE_SUPPORT
 		case DT_CHERI_C18N_SIG:
 			if (ld_c18n_sig != NULL)
 				obj->sigtab = (const struct func_sig *)
 				    (obj->relocbase + dynp->d_un.d_ptr);
 			break;
+#endif
 
 		case DT_C18N_STRTAB:
 			obj->c18nstrtab = (const char *)(obj->relocbase +
