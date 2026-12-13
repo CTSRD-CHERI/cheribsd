@@ -1240,6 +1240,17 @@ tramp_pg_capacity(void)
 	return (tramp_pg_size - offsetof(struct tramp_pg, trampolines));
 }
 
+static void
+tramp_pg_linear_init(struct tramp_pg *pg)
+{
+	size_t shared_len;
+
+	shared_len = tramp_pg_init_shared(&pg->shared, pg->trampolines);
+	if (shared_len > 0)
+		__clear_cache(pg->trampolines, pg->trampolines + shared_len);
+	pg->base = shared_len;
+}
+
 static bool
 tramp_pg_linear_alloc(struct tramp_pg *pg, size_t pre_len, size_t code_len,
     struct tramp_slot *slot)
@@ -1258,7 +1269,13 @@ tramp_pg_linear_alloc(struct tramp_pg *pg, size_t pre_len, size_t code_len,
 		return (false);
 	pg->used = used;
 
-	tramp = cheri_bounds_set_exact(tramp, len);
+	/*
+	 * In shared-trampoline modes, stubs branch PC-relatively into the
+	 * shared bodies at the start of the trampoline page, so PCC must
+	 * retain the page's bounds rather than being narrowed to the stub.
+	 */
+	if (tramp_shared_mode == TRAMP_INLINE)
+		tramp = cheri_bounds_set_exact(tramp, len);
 	assert(cheri_tag_get(tramp));
 
 	header = (struct tramp_header *)(tramp + pre_len);
@@ -1296,6 +1313,7 @@ tramp_pg_linear_reflect(struct tramp_pg *pg, const void *p)
 }
 
 static struct tramp_pg_ops tramp_pg_ops_linear = {
+	.init = tramp_pg_linear_init,
 	.alloc = tramp_pg_linear_alloc,
 	.reflect = tramp_pg_linear_reflect,
 };
@@ -1904,8 +1922,12 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 	struct stat st;
 
 	if (ld_c18n_shared_tramp != NULL && ld_c18n_utrace == NULL &&
-	    ld_c18n_overhead == NULL)
-		tramp_shared_mode = TRAMP_SHARED_POLY;
+	    ld_c18n_overhead == NULL) {
+		if (strcmp(ld_c18n_shared_tramp, "poly") == 0)
+			tramp_shared_mode = TRAMP_SHARED_POLY;
+		else
+			tramp_shared_mode = TRAMP_SHARED_HYBRID;
+	}
 
 	/*
 	 * Create memory mapping for compartmentalisation statistics.

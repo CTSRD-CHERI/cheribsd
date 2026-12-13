@@ -127,6 +127,7 @@ tramp_emit_code(char *buf, const struct tramp_header *header,
 	IMPORT(count_return);
 	IMPORT(pop_frame);
 	IMPORT(poly_stub);
+	IMPORT(hybrid_stub);
 
 	size_t size = 0;
 	size_t pre_len, code_off;
@@ -142,6 +143,14 @@ tramp_emit_code(char *buf, const struct tramp_header *header,
 		return ((struct tramp_code) {
 			.pre_len = 0,
 			.code_len = size_tramp_poly_stub
+		});
+	} else if (tramp_shared_mode == TRAMP_SHARED_HYBRID) {
+		size = offsetof(struct tramp_header, entry);
+		COPY(hybrid_stub);
+		PATCH_MOV(hybrid_stub, cid_fast, header->callee.val);
+		return ((struct tramp_code) {
+			.pre_len = 0,
+			.code_len = size_tramp_hybrid_stub
 		});
 	}
 
@@ -242,30 +251,38 @@ size_t
 tramp_pg_init_shared(struct tramp_pg_shared *shared, char *buf)
 {
 	IMPORT(poly_push_frame);
+	IMPORT(hybrid_push_slow);
 	IMPORT(update_fp);
 	IMPORT(update_fp_untagged);
 	IMPORT(count_entry);
 	IMPORT(clear_args_dynamic);
 	IMPORT(invoke);
+	IMPORT(hybrid_ret);
 	IMPORT(count_return);
 	IMPORT(pop_frame);
 	extern const size_t c18n_tramp_poly_body_slow_offset;
 
+	enum tramp_shared_mode mode = tramp_shared_mode;
 	bool count = ld_c18n_switch_count != NULL;
 	size_t size = 0, count_off = 0, landing_off;
 
-	if (tramp_shared_mode == TRAMP_INLINE)
+	if (mode == TRAMP_INLINE)
 		return (0);
 
 	if (count)
 		count_off = COPY_VALUE(&c18n_stats->rcs_switch);
 
 	size = roundup2(size, CACHE_LINE_SIZE);
-	shared->poly_fast = (ptraddr_t)(buf + size);
-	shared->poly_slow = (ptraddr_t)(buf + size +
-	    c18n_tramp_poly_body_slow_offset);
-	COPY(poly_push_frame);
-	landing_off = PATCH_OFF(poly_push_frame, landing);
+	if (mode == TRAMP_SHARED_POLY) {
+		shared->poly_fast = (ptraddr_t)(buf + size);
+		shared->poly_slow = (ptraddr_t)(buf + size +
+		    c18n_tramp_poly_body_slow_offset);
+		COPY(poly_push_frame);
+		landing_off = PATCH_OFF(poly_push_frame, landing);
+	} else {
+		shared->hybrid_slow = (ptraddr_t)(buf + size);
+		COPY(hybrid_push_slow);
+	}
 	if (ld_c18n_unwind != NULL)
 		COPY(update_fp);
 	else
@@ -275,8 +292,13 @@ tramp_pg_init_shared(struct tramp_pg_shared *shared, char *buf)
 		PATCH_LDR_IMM(count_entry, counter, count_off);
 	}
 	COPY(clear_args_dynamic);
-	COPY(invoke);
-	PATCH_ADR(landing_off, size + 1);
+	if (mode == TRAMP_SHARED_POLY) {
+		COPY(invoke);
+		PATCH_ADR(landing_off, size + 1);
+	} else {
+		COPY(hybrid_ret);
+		shared->hybrid_pop = (ptraddr_t)(buf + size);
+	}
 	if (count)
 		COPY(count_return);
 	COPY(pop_frame);
@@ -289,20 +311,31 @@ tramp_patch(struct tramp_header *header, uint8_t *code,
     const struct tramp_pg_shared *shared)
 {
 	IMPORT(poly_stub);
+	IMPORT(hybrid_stub);
 
+	enum tramp_shared_mode mode = tramp_shared_mode;
 	char *buf;
-	int32_t hdr_off;
+	int32_t hdr_off, target_off;
 	size_t size;
 
-	if (tramp_shared_mode != TRAMP_SHARED_POLY)
+	if (mode == TRAMP_INLINE)
 		return;
 
 	buf = (char *)code;
 	hdr_off = (int32_t)((ptraddr_t)header - (ptraddr_t)buf);
-	size = size_tramp_poly_stub;
-
-	PATCH_ADR(PATCH_OFF(poly_stub, header_fast), hdr_off);
-	PATCH_ADR(PATCH_OFF(poly_stub, header_slow), hdr_off);
-	PATCH_BRANCH(poly_stub, branch_fast, shared->poly_fast);
-	PATCH_BRANCH(poly_stub, branch_slow, shared->poly_slow);
+	if (mode == TRAMP_SHARED_POLY) {
+		size = size_tramp_poly_stub;
+		PATCH_ADR(PATCH_OFF(poly_stub, header_fast), hdr_off);
+		PATCH_ADR(PATCH_OFF(poly_stub, header_slow), hdr_off);
+		PATCH_BRANCH(poly_stub, branch_fast, shared->poly_fast);
+		PATCH_BRANCH(poly_stub, branch_slow, shared->poly_slow);
+	} else {
+		target_off = hdr_off +
+		    (int32_t)offsetof(struct tramp_header, target);
+		size = size_tramp_hybrid_stub;
+		PATCH_LDR_IMM(hybrid_stub, target_fast, target_off);
+		PATCH_ADR(PATCH_OFF(hybrid_stub, header_slow), hdr_off);
+		PATCH_BRANCH(hybrid_stub, branch_slow, shared->hybrid_slow);
+		PATCH_BRANCH(hybrid_stub, branch_pop, shared->hybrid_pop);
+	}
 }
