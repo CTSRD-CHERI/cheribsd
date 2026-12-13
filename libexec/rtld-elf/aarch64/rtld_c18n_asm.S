@@ -150,8 +150,9 @@ ENTRY(create_untrusted_stk)
 	mov	x18, xzr
 
 	/*
-	 * All callee-saved registers are safe except c28
+	 * All callee-saved registers are safe except c20 and c28
 	 */
+	mov	x20, xzr
 	mov	x28, xzr
 
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
@@ -226,6 +227,7 @@ END(tramp_hook)
 
 .equ	TRAMP_MODE_INLINE,	0
 .equ	TRAMP_MODE_POLY,	1
+.equ	TRAMP_MODE_HYBRID,	2
 
 .macro	tramp_load_ids shared, cid_label
 	mrs	TRUSTED_STACK_C, TRUSTED_STACK
@@ -297,16 +299,16 @@ END(tramp_hook)
 
 	stp	c19, c20, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 2)]
 	/*
-	 * Get the caller's current stack top.
+	 * Get the caller's current stack top and rederive it from the old
+	 * stack top to inductively guarantee that the stack has not been
+	 * swapped (e.g. for an executable sentry).
 	 */
-	get_untrusted_stk	c15
-	scvalue	c15, c16, x15
+	get_untrusted_stk	c20
+	scvalue	c20, c16, x20
 	/*
-	 * Store the caller's current stack top in the stack lookup table. The
-	 * current stack top is rederived from the old stack top to inductively
-	 * guarantee that the stack has not been swapped.
+	 * Store the caller's current stack top in the stack lookup table.
 	 */
-	str	c15, [STACK_TABLE_C, w12, uxtw #0]
+	str	c20, [STACK_TABLE_C, w12, uxtw #0]
 	/*
 	 * Get the length of the stack lookup table.
 	 */
@@ -322,23 +324,29 @@ END(tramp_hook)
 .endif
 	/*
 	 * If the stack lookup table index is out-of-bounds, set it to zero.
-	 */
-	csel	w20, w13, wzr, hi
-	/*
 	 * Load the callee's stack and TCB if the stack lookup table index is
 	 * within bounds. Otherwise the resolver will be loaded.
 	 */
-	add	STACK_TABLE_C, STACK_TABLE_C, x20
+.if \mode == TRAMP_MODE_HYBRID
+	csel	w19, w13, wzr, hi
+	add	STACK_TABLE_C, STACK_TABLE_C, x19
+.else
+	csel	w15, w13, wzr, hi
+	add	STACK_TABLE_C, STACK_TABLE_C, x15
+.endif
 	ldp	c17, c19, [STACK_TABLE_C]
 	/*
 	 * The tag of the return capability is set iff the condition flag is cs.
-	 */
-	chktgd	c30
-	/*
 	 * Compare the return address to the landing address. The call is a
 	 * tail-call iff the condition flag is eq.
 	 */
+.if \mode == TRAMP_MODE_HYBRID
+	chktgd	c15
+	ccmp	x15, x11, #0, cs
+.else
+	chktgd	c30
 	ccmp	x30, x11, #0, cs
+.endif
 
 	stp	c21, c22, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 4)]
 	/*
@@ -359,7 +367,11 @@ END(tramp_hook)
 	/*
 	 * Get the landing address.
 	 */
+.if \mode == TRAMP_MODE_HYBRID
+	add	x24, x30, #4
+.else
 6:	adr	c24, #0			/* To be patched at runtime */
+.endif
 
 	stp	c25, c26, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 8)]
 	/*
@@ -380,7 +392,7 @@ END(tramp_hook)
 	/*
 	 * Save the caller's current stack top and old stack top.
 	 */
-	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
+	stp	c20, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
 	/*
 	 * Get the permissions of the loaded value.
 	 */
@@ -395,7 +407,7 @@ END(tramp_hook)
 	 * If the resolver is loaded, keep the stack unchanged. Otherwise,
 	 * install the callee's stack.
 	 */
-	csel	c15, c15, c17, ne
+	csel	c20, c20, c17, ne
 	/*
 	 * If the resolver is loaded, set the branch target to it. Otherwise,
 	 * install the callee.
@@ -408,7 +420,11 @@ END(tramp_hook)
 	 */
 	stp	TRUSTED_STACK_C, c12, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_PREV)]
 
+.if \mode == TRAMP_MODE_HYBRID
+	stp	c29, c15, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE)]
+.else
 	stp	c29, c30, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE)]
+.endif
 	/*
 	 * Bump the trusted stack pointer if the call is not a tail-call. The
 	 * callee-related portion of the trsuted stack must be written after
@@ -423,15 +439,16 @@ END(tramp_hook)
 	 */
 	str	x24, [TRUSTED_STACK_C, #TRUSTED_FRAME_LANDING]
 	/*
-	 * Combine the callee's compartment ID and the number of return value
-	 * registers.
+	 * Combine and save the callee's compartment ID and the number of
+	 * return value registers.
 	 */
+.if \mode == TRAMP_MODE_HYBRID
+	orr	w15, w13, w25, lsl #16
+	str	w15, [TRUSTED_STACK_C, #TRUSTED_FRAME_CALLEE]
+.else
 	orr	w24, w13, w25, lsl #16
-	/*
-	 * Save the callee's compartment ID and the number of return value
-	 * registers.
-	 */
 	str	w24, [TRUSTED_STACK_C, #TRUSTED_FRAME_CALLEE]
+.endif
 
 	msr	TRUSTED_STACK, TRUSTED_STACK_C
 
@@ -442,7 +459,7 @@ END(tramp_hook)
 	 * previous store instruction, the callee as identified by the topmost
 	 * trusted frame would be inconsistent with the untrusted stack.
 	 */
-	set_untrusted_stk	c15
+	set_untrusted_stk	c20
 	/*
 	 * Install the TCB.
 	 */
@@ -696,3 +713,36 @@ PATCH_POINT(tramp_poly_stub, branch_slow, 4b)
 c18n_tramp_poly_entry_slow_offset:
 	.quad	3b - tramp_poly_stub
 .size	c18n_tramp_poly_entry_slow_offset, . - c18n_tramp_poly_entry_slow_offset
+
+TRAMP(tramp_hybrid_push_slow)
+	tramp_load_ids 1, 4
+	tramp_push_body TRAMP_MODE_HYBRID
+TRAMPEND(tramp_hybrid_push_slow)
+
+TRAMP(tramp_hybrid_ret)
+	clrtag	TRUSTED_STACK_C, TRUSTED_STACK_C
+#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	RETURN
+#else
+	ret	c30
+#endif
+TRAMPEND(tramp_hybrid_ret)
+
+TRAMP(tramp_hybrid_stub)
+	tramp_fast_path 0, 3f
+3:	mov	c15, c30
+4:	adr	c14, #0			/* To be patched: header */
+5:	bl	.			/* To be patched: shared push */
+#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	blr	x28
+#else
+	blrr	c28
+#endif
+6:	b	.			/* To be patched: shared pop */
+TRAMPEND(tramp_hybrid_stub)
+
+PATCH_POINT(tramp_hybrid_stub, cid_fast, 1b)
+PATCH_POINT(tramp_hybrid_stub, target_fast, 2b)
+PATCH_POINT(tramp_hybrid_stub, header_slow, 4b)
+PATCH_POINT(tramp_hybrid_stub, branch_slow, 5b)
+PATCH_POINT(tramp_hybrid_stub, branch_pop, 6b)

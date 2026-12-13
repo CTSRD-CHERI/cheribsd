@@ -1749,8 +1749,12 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 	struct stat st;
 
 	if (ld_c18n_shared_tramp != NULL && ld_c18n_utrace == NULL &&
-	    ld_c18n_overhead == NULL)
-		tramp_shared_mode = TRAMP_SHARED_POLY;
+	    ld_c18n_overhead == NULL) {
+		if (strcmp(ld_c18n_shared_tramp, "poly") == 0)
+			tramp_shared_mode = TRAMP_SHARED_POLY;
+		else
+			tramp_shared_mode = TRAMP_SHARED_HYBRID;
+	}
 
 	/*
 	 * Create memory mapping for compartmentalisation statistics.

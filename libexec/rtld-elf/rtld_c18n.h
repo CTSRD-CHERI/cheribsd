@@ -271,11 +271,14 @@ struct tramp_header {
 enum tramp_shared_mode {
 	TRAMP_INLINE,
 	TRAMP_SHARED_POLY,
+	TRAMP_SHARED_HYBRID,
 };
 
 struct tramp_pg_shared {
 	ptraddr_t poly_fast;
 	ptraddr_t poly_slow;
+	ptraddr_t hybrid_slow;
+	ptraddr_t hybrid_pop;
 };
 
 /*
