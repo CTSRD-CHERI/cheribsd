@@ -471,14 +471,6 @@ PATCH_POINT(tramp_call_hook, function, 1b)
 PATCH_POINT(tramp_call_hook, event, 2b)
 PATCH_POINT(tramp_call_hook, header, 3b)
 
-TRAMP(tramp_invoke_exe)
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	blr	x28
-#else
-	blr	c28
-#endif
-TRAMPEND(tramp_invoke_exe)
-
 TRAMP(tramp_clear_mem_args)
 	mov	x9, xzr
 TRAMPEND(tramp_clear_mem_args)
@@ -498,7 +490,7 @@ TRAMP(tramp_clear_ret_args)
 	mov	x0, xzr
 TRAMPEND(tramp_clear_ret_args)
 
-TRAMP(tramp_invoke_res)
+TRAMP(tramp_invoke)
 	clrtag	TRUSTED_STACK_C, TRUSTED_STACK_C
 
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
@@ -506,7 +498,7 @@ TRAMP(tramp_invoke_res)
 #else
 	blrr	c28
 #endif
-TRAMPEND(tramp_invoke_res)
+TRAMPEND(tramp_invoke)
 
 TRAMP(tramp_count_return)
 	stadd	w25, [c24]
