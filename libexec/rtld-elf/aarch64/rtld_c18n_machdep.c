@@ -136,7 +136,7 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		.defobj = data->defobj,
 		.symnum = data->def == NULL ?
 		    0 : data->def - data->defobj->symtab,
-		.sig = data->sig
+		.sig_decompressed = func_sig_decompress(data->sig)
 	};
 	header_off = size;
 	target_off = size + offsetof(struct tramp_header, target);

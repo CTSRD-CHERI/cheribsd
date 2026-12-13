@@ -73,7 +73,6 @@ struct utrace_c18n {
 	void *sp;
 	void *osp;
 	void *previous;
-	uint8_t fsig;
 	char symbol[256];
 	char callee[128];
 	char caller[128];

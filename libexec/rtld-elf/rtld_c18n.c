@@ -73,6 +73,7 @@
 #include <cheri/c18n.h>
 
 #include <errno.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -1389,7 +1390,6 @@ tramp_hook_impl(int event, const struct tramp_header *hdr,
 		ut.sp = tf->state.sp;
 		ut.osp = tf->state.osp;
 		ut.previous = tf->previous;
-		memcpy(&ut.fsig, &hdr->sig, sizeof(ut.fsig));
 		strlcpy(ut.symbol, sym, sizeof(ut.symbol));
 		strlcpy(ut.callee, callee, sizeof(ut.callee));
 		strlcpy(ut.caller, caller, sizeof(ut.caller));
@@ -1430,27 +1430,20 @@ tramp_pgs_alloc(Obj_Entry *obj, const char buf[], const char *bufp, size_t len)
 	return (header);
 }
 
-static bool
-func_sig_equal(struct func_sig lhs, struct func_sig rhs)
-{
-	return (lhs.reg_args == rhs.reg_args &&
-		lhs.mem_args == rhs.mem_args &&
-		lhs.ret_args == rhs.ret_args);
-}
-
 static void
 tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
     const struct tramp_data *data)
 {
 	void *found_target;
 
-	rtld_require(!data->sig.valid || !found->sig.valid ||
-	    func_sig_equal(data->sig, found->sig),
-	    "Incompatible signatures for function %s: %s requests "
-	    C18N_SIG_FORMAT_STRING " but %s provides " C18N_SIG_FORMAT_STRING,
+	rtld_require(!data->sig.valid ||
+	    (found->sig_decompressed & SIG_DECOMPRESSED_INVALID) != 0 ||
+	    (func_sig_decompress(data->sig) & ~found->sig_decompressed) == 0,
+	    "Incompatible signatures for function %s: %s requests %" PRIx16
+	    " but %s provides %" PRIx16,
 	    symname(found->defobj, found->symnum),
-	    reqobj != NULL ? reqobj->path : "", C18N_SIG_FORMAT(data->sig),
-	    found->defobj->path, C18N_SIG_FORMAT(found->sig));
+	    reqobj != NULL ? reqobj->path : "", func_sig_decompress(data->sig),
+	    found->defobj->path, found->sig_decompressed);
 
 	if (!cheri_tag_get(data->target))
 		return;

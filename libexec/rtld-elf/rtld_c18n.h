@@ -166,8 +166,6 @@ struct stk_table {
 
 #define	COMPART_ID_MAX		index_to_cid((stk_table_index) { -1 })
 
-#include "rtld_c18n_machdep.h"
-
 struct trusted_frame {
 	/*
 	 * Architecture-specific callee-saved registers, including fp, sp, and
@@ -239,6 +237,8 @@ struct func_sig {
 	unsigned char valid : 1;
 };
 
+#include "rtld_c18n_machdep.h"
+
 struct tramp_data {
 	void *target;
 	const Obj_Entry *defobj;
@@ -261,8 +261,8 @@ struct tramp_header {
 	 * header.
 	 */
 	const Obj_Entry *defobj;
-	size_t symnum;
-	struct func_sig sig;
+	Elf32_Word symnum;
+	uint16_t sig_decompressed;
 	_Alignas(INST_ALIGN) uint8_t entry[];
 };
 

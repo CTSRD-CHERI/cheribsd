@@ -95,12 +95,12 @@ print_utrace_c18n(FILE *fp, void *p)
 
 	switch (ut->event) {
 	case UTRACE_COMPARTMENT_ENTER:
-		fprintf(fp, "RTLD: c18n: %s -> %s at [%zu] %s (%02hhx)",
-		    ut->caller, ut->callee, ut->symnum, ut->symbol, ut->fsig);
+		fprintf(fp, "RTLD: c18n: %s -> %s at [%zu] %s",
+		    ut->caller, ut->callee, ut->symnum, ut->symbol);
 		break;
 	case UTRACE_COMPARTMENT_LEAVE:
-		fprintf(fp, "RTLD: c18n: %s <- %s at [%zu] %s (%02hhx)",
-		    ut->caller, ut->callee, ut->symnum, ut->symbol, ut->fsig);
+		fprintf(fp, "RTLD: c18n: %s <- %s at [%zu] %s",
+		    ut->caller, ut->callee, ut->symnum, ut->symbol);
 		break;
 	default:
 		return (0);
