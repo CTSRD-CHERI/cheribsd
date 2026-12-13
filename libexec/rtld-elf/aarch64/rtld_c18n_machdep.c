@@ -40,36 +40,9 @@
 #include "rtld_libc.h"
 #include "rtld_utrace.h"
 
-/*
- * Trampolines
- */
-size_t
-tramp_compile(char **entry, const struct tramp_data *data)
-{
 #define IMPORT(template)				\
 	extern const uint32_t tramp_##template[];	\
 	extern const size_t size_tramp_##template
-
-	IMPORT(push_frame);
-	IMPORT(update_fp);
-	IMPORT(update_fp_untagged);
-	IMPORT(count_entry);
-	IMPORT(call_hook);
-	IMPORT(clear_mem_args);
-	IMPORT(clear_ret_args_indirect);
-	IMPORT(clear_ret_args);
-	IMPORT(invoke);
-	IMPORT(count_return);
-	IMPORT(pop_frame);
-
-	size_t size = 0;
-	char *buf = *entry;
-	size_t hook_off, count_off;
-	size_t header_off, target_off, landing_off, unused_regs;
-	compart_id_t callee;
-	bool count = ld_c18n_switch_count != NULL;
-	bool hook = ld_c18n_utrace != NULL ||
-	    ld_c18n_overhead != NULL;
 
 #define	COPY_VALUE(val)	({				\
 	size_t _old_size = size;			\
@@ -85,7 +58,7 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		size += size_tramp_##template;		\
 	} while(0)
 
-#define	PATCH_INS(offset)	((uint32_t *)(buf + (offset)))		\
+#define	PATCH_INS(offset)	((uint32_t *)(buf + (offset)))
 
 #define	PATCH_OFF(tramp, name)	({					\
 		extern const int32_t patch_tramp_##tramp##_##name;	\
@@ -125,24 +98,133 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		*PATCH_INS(_offset) |= _value;				\
 	} while (0)
 
-	if (hook)
-		hook_off = COPY_VALUE(&tramp_hook);
+#define	PATCH_BRANCH(tramp, name, target)				\
+	do {								\
+		uint32_t *_ins = PATCH_INS(PATCH_OFF(tramp, name));	\
+		ptrdiff_t _disp = (target) - (ptraddr_t)_ins;		\
+		assert((_disp & 3) == 0);				\
+		assert(_disp >= -(1 << 27) && _disp < (1 << 27));	\
+		*_ins &= 0xfc000000U;					\
+		*_ins |= ((uint32_t)_disp >> 2) & 0x03ffffffU;		\
+	} while (0)
+
+size_t
+tramp_pg_init_shared(struct tramp_pg_shared *shared, char *buf)
+{
+	IMPORT(poly_push_frame);
+	IMPORT(update_fp);
+	IMPORT(update_fp_untagged);
+	IMPORT(count_entry);
+	IMPORT(clear_args_dynamic);
+	IMPORT(invoke);
+	IMPORT(count_return);
+	IMPORT(pop_frame);
+	extern const size_t c18n_tramp_poly_body_slow_offset;
+
+	enum tramp_shared_mode mode = tramp_shared_mode;
+	bool count = ld_c18n_switch_count != NULL;
+	size_t size = 0, count_off = 0, landing_off;
+
+	*shared = (struct tramp_pg_shared) {};
+	if (mode == TRAMP_INLINE)
+		return (0);
 
 	if (count)
 		count_off = COPY_VALUE(&c18n_stats->rcs_switch);
 
+	shared->poly_fast = (ptraddr_t)(buf + size);
+	shared->poly_slow = (ptraddr_t)(buf + size +
+	    c18n_tramp_poly_body_slow_offset);
+	COPY(poly_push_frame);
+	landing_off = PATCH_OFF(poly_push_frame, landing);
+	if (ld_c18n_unwind != NULL)
+		COPY(update_fp);
+	else
+		COPY(update_fp_untagged);
+	if (count) {
+		COPY(count_entry);
+		PATCH_LDR_IMM(count_entry, counter, count_off);
+	}
+	COPY(clear_args_dynamic);
+	COPY(invoke);
+	PATCH_ADR(landing_off, size + 1);
+	if (count)
+		COPY(count_return);
+	COPY(pop_frame);
+
+	return (size);
+}
+
+void
+tramp_patch_shared(struct tramp_header *header,
+    const struct tramp_pg_shared *shared)
+{
+	IMPORT(poly_stub);
+
+	char *buf = (char *)header->entry;
+	size_t size = size_tramp_poly_stub;
+
+	PATCH_BRANCH(poly_stub, branch_fast, shared->poly_fast);
+	PATCH_BRANCH(poly_stub, branch_slow, shared->poly_slow);
+}
+
+/*
+ * Trampolines
+ */
+size_t
+tramp_compile(char **entry, const struct tramp_data *data)
+{
+	IMPORT(push_frame);
+	IMPORT(update_fp);
+	IMPORT(update_fp_untagged);
+	IMPORT(count_entry);
+	IMPORT(call_hook);
+	IMPORT(clear_mem_args);
+	IMPORT(clear_ret_args_indirect);
+	IMPORT(clear_ret_args);
+	IMPORT(invoke);
+	IMPORT(count_return);
+	IMPORT(pop_frame);
+	IMPORT(poly_stub);
+
+	size_t size = 0;
+	char *buf = *entry;
+	size_t hook_off, count_off;
+	size_t header_off, target_off, landing_off, unused_regs;
+	compart_id_t callee;
+	enum tramp_shared_mode mode = tramp_shared_mode;
+	bool count = ld_c18n_switch_count != NULL;
+	bool hook = ld_c18n_utrace != NULL ||
+	    ld_c18n_overhead != NULL;
+
+	if (mode == TRAMP_INLINE) {
+		if (hook)
+			hook_off = COPY_VALUE(&tramp_hook);
+
+		if (count)
+			count_off = COPY_VALUE(&c18n_stats->rcs_switch);
+	}
+
+	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
 	*(struct tramp_header *)(buf + size) = (struct tramp_header) {
 		.target = data->target,
 		.defobj = data->defobj,
 		.symnum = data->def == NULL ?
 		    0 : data->def - data->defobj->symtab,
-		.sig_decompressed = func_sig_decompress(data->sig)
+		.sig_decompressed = func_sig_decompress(data->sig),
+		.callee = cid_to_index(callee)
 	};
 	header_off = size;
 	target_off = size + offsetof(struct tramp_header, target);
 	*entry = buf + size;
 	size += offsetof(struct tramp_header, entry);
-	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
+
+	if (mode == TRAMP_SHARED_POLY) {
+		COPY(poly_stub);
+		PATCH_ADR(PATCH_OFF(poly_stub, header_fast), header_off);
+		PATCH_ADR(PATCH_OFF(poly_stub, header_slow), header_off);
+		return (size);
+	}
 
 	COPY(push_frame);
 	PATCH_MOV(push_frame, cid_fast, cid_to_index(callee).val);

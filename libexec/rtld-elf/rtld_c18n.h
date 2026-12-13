@@ -54,6 +54,7 @@ extern uintptr_t sealer_pltgot;
 extern const char *ld_c18n_disable_env;
 extern const char *ld_c18n_enable_env;
 extern const char *ld_c18n_no_fast_path;
+extern const char *ld_c18n_shared_tramp;
 extern const char *ld_c18n_overhead;
 extern const char *ld_c18n_stats;
 extern const char *ld_c18n_switch_count;
@@ -263,7 +264,18 @@ struct tramp_header {
 	const Obj_Entry *defobj;
 	Elf32_Word symnum;
 	uint16_t sig_decompressed;
+	stk_table_index callee;
 	_Alignas(INST_ALIGN) uint8_t entry[];
+};
+
+enum tramp_shared_mode {
+	TRAMP_INLINE,
+	TRAMP_SHARED_POLY,
+};
+
+struct tramp_pg_shared {
+	ptraddr_t poly_fast;
+	ptraddr_t poly_slow;
 };
 
 /*
@@ -271,7 +283,10 @@ struct tramp_header {
  */
 void tramp_hook(void);
 
+extern enum tramp_shared_mode tramp_shared_mode;
+size_t tramp_pg_init_shared(struct tramp_pg_shared *, char *);
 size_t tramp_compile(char **, const struct tramp_data *);
+void tramp_patch_shared(struct tramp_header *, const struct tramp_pg_shared *);
 
 void *tramp_intern(const Plt_Entry *, compart_id_t, const struct tramp_data *);
 struct tramp_header *tramp_get_header(const void *);

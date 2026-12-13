@@ -224,7 +224,10 @@ END(tramp_hook)
 
 #define	TRUSTED_STACK_C		c18
 
-.macro	tramp_load_ids cid_label
+.equ	TRAMP_MODE_INLINE,	0
+.equ	TRAMP_MODE_POLY,	1
+
+.macro	tramp_load_ids shared, cid_label
 	mrs	TRUSTED_STACK_C, TRUSTED_STACK
 
 	/*
@@ -239,31 +242,50 @@ END(tramp_hook)
 	/*
 	 * Get the callee's compartment ID.
 	 */
+.if \shared
+	ldrh	w13, [c14, #TRAMP_HEADER_CALLEE]
+.else
 \cid_label:
 	movz	w13, #0			/* To be patched at runtime */
+.endif
 .endm
 
-.macro	tramp_fast_path slow_label
-	tramp_load_ids 1
+.macro	tramp_fast_path shared, slow_label
+	tramp_load_ids \shared, 1
 
 	/*
 	 * Tail-call the target if the caller's and callee's compartment IDs
-	 * match. Otherwise, go to the middle of the slow path.
+	 * match. Otherwise, go to the slow path.
+	 *
+	 * In shared mode, use subs instead of cmp to clear a capability tag.
 	 */
+.if \shared
+	subs	w18, w12, w13
+.else
 	cmp	w12, w13
+.endif
 	b.ne	\slow_label
 	/*
-	 * Load the target capability and overwrite c18.
+	 * Load the target capability and overwrite c14 (shared) or c18.
 	 */
+.if \shared
+	ldr	c14, [c14, #TRAMP_HEADER_TARGET]
+#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+	br	x14
+#else
+	brr	c14
+#endif
+.else
 2:	ldr	c18, #0			/* To be patched at runtime */
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	br	x18
 #else
 	brr	c18
 #endif
+.endif
 .endm
 
-.macro	tramp_push_body
+.macro	tramp_push_body mode
 	/*
 	 * Get the stack lookup table.
 	 */
@@ -288,11 +310,16 @@ END(tramp_hook)
 	/*
 	 * Get the length of the stack lookup table.
 	 */
+.if \mode == TRAMP_MODE_INLINE
 	gclen	x14, STACK_TABLE_C
 	/*
 	 * Use subs instead of cmp to clear a capability tag.
 	 */
 	subs	x19, x14, x13
+.else
+	gclen	x19, STACK_TABLE_C
+	cmp	x19, x13
+.endif
 	/*
 	 * If the stack lookup table index is out-of-bounds, set it to zero.
 	 */
@@ -338,12 +365,17 @@ END(tramp_hook)
 	/*
 	 * Compute the number of return value registers. If the call is a tail-
 	 * call, it is the minimum of that of the caller and the callee.
-	 */
-7:	ubfm	x25, x23, #48, #0	/* To be patched at runtime */
-	/*
+	 *
 	 * Load the target capability.
 	 */
+.if \mode == TRAMP_MODE_INLINE
+7:	ubfm	x25, x23, #48, #0	/* To be patched at runtime */
 8:	ldr	c26, #0			/* To be patched at runtime */
+.else
+	ldr	c26, [c14, #TRAMP_HEADER_TARGET]
+	ldrh	w14, [c14, #TRAMP_HEADER_SIG_DECOMPRESSED]
+	and	x25, x14, x23, lsr #48
+.endif
 
 	/*
 	 * Save the caller's current stack top and old stack top.
@@ -418,12 +450,12 @@ END(tramp_hook)
 .endm
 
 TRAMP(tramp_push_frame)
-	tramp_fast_path 5f
+	tramp_fast_path 0, 5f
 	/*
 	 * Entry point of the slow path.
 	 */
-3:	tramp_load_ids 4
-5:	tramp_push_body
+3:	tramp_load_ids 0, 4
+5:	tramp_push_body TRAMP_MODE_INLINE
 TRAMPEND(tramp_push_frame)
 
 PATCH_POINT(tramp_push_frame, cid_fast, 1b)
@@ -602,3 +634,65 @@ TRAMP(tramp_pop_frame)
 	retr	c30
 #endif
 TRAMPEND(tramp_pop_frame)
+
+/*
+ * Shared trampoline templates (LD_C18N_SHARED_TRAMP).
+ */
+TRAMP(tramp_poly_push_frame)
+	tramp_fast_path 1, 3f
+3:	tramp_load_ids 1, 4
+	tramp_push_body TRAMP_MODE_POLY
+TRAMPEND(tramp_poly_push_frame)
+
+PATCH_POINT(tramp_poly_push_frame, landing, 6b)
+
+.section	.rodata
+.globl	c18n_tramp_poly_body_slow_offset
+.balign	8
+.type	c18n_tramp_poly_body_slow_offset,%object
+c18n_tramp_poly_body_slow_offset:
+	.quad	3b - tramp_poly_push_frame
+.size	c18n_tramp_poly_body_slow_offset, . - c18n_tramp_poly_body_slow_offset
+
+TRAMP(tramp_clear_args_dynamic)
+	tst	w14, #(1 << 13)
+	csel	c9, c9, czr, eq
+	tst	w14, #(1 << 12)
+	csel	c8, c8, czr, eq
+	tst	w14, #(1 << 11)
+	csel	c7, c7, czr, eq
+	tst	w14, #(1 << 10)
+	csel	c6, c6, czr, eq
+	tst	w14, #(1 << 9)
+	csel	c5, c5, czr, eq
+	tst	w14, #(1 << 8)
+	csel	c4, c4, czr, eq
+	tst	w14, #(1 << 7)
+	csel	c3, c3, czr, eq
+	tst	w14, #(1 << 6)
+	csel	c2, c2, czr, eq
+	tst	w14, #(1 << 5)
+	csel	c1, c1, czr, eq
+	tst	w14, #(1 << 4)
+	csel	c0, c0, czr, eq
+TRAMPEND(tramp_clear_args_dynamic)
+
+TRAMP(tramp_poly_stub)
+1:	adr	c14, #0			/* To be patched: header */
+2:	b	.			/* To be patched: shared fast */
+3:	adr	c14, #0			/* To be patched: header */
+4:	b	.			/* To be patched: shared slow */
+TRAMPEND(tramp_poly_stub)
+
+PATCH_POINT(tramp_poly_stub, header_fast, 1b)
+PATCH_POINT(tramp_poly_stub, branch_fast, 2b)
+PATCH_POINT(tramp_poly_stub, header_slow, 3b)
+PATCH_POINT(tramp_poly_stub, branch_slow, 4b)
+
+.section	.rodata
+.globl	c18n_tramp_poly_entry_slow_offset
+.balign	8
+.type	c18n_tramp_poly_entry_slow_offset,%object
+c18n_tramp_poly_entry_slow_offset:
+	.quad	3b - tramp_poly_stub
+.size	c18n_tramp_poly_entry_slow_offset, . - c18n_tramp_poly_entry_slow_offset

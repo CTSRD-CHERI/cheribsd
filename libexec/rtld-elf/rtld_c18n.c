@@ -114,6 +114,17 @@ _Static_assert(
     SIG_FRAME_SIZE == sizeof(struct sigframe),
     "Unexpected struct sigframe size");
 
+_Static_assert(
+    TRAMP_HEADER_TARGET == offsetof(struct tramp_header, target),
+    "Unexpected tramp_header target offset");
+_Static_assert(
+    TRAMP_HEADER_SIG_DECOMPRESSED ==
+    offsetof(struct tramp_header, sig_decompressed),
+    "Unexpected tramp_header sig_decompressed offset");
+_Static_assert(
+    TRAMP_HEADER_CALLEE == offsetof(struct tramp_header, callee),
+    "Unexpected tramp_header callee offset");
+
 /*
  * Sealers for RTLD privileged information
  */
@@ -163,6 +174,10 @@ const char *ld_c18n_sig;
 /* Expose tagged frame pointers to trusted frames */
 const char *ld_c18n_unwind;
 
+/* Share trampoline push/pop code per trampoline page */
+const char *ld_c18n_shared_tramp;
+enum tramp_shared_mode tramp_shared_mode;
+
 /*
  * Compartmentalisation information exported to the kernel
  */
@@ -176,6 +191,15 @@ void *compart_tcb_marker = &compart_tcb_marker;
 
 /* Offset of a trampoline's slow path entry point relative to the fast path */
 extern const size_t c18n_tramp_entry_slow_offset;
+extern const size_t c18n_tramp_poly_entry_slow_offset;
+
+static size_t
+tramp_entry_slow_offset(void)
+{
+	if (tramp_shared_mode == TRAMP_SHARED_POLY)
+		return (c18n_tramp_poly_entry_slow_offset);
+	return (c18n_tramp_entry_slow_offset);
+}
 
 #define	INC_NUM_COMPART		(c18n_stats->rcs_compart++, comparts.size++)
 #define	INC_NUM_BYTES(n)						\
@@ -1189,6 +1213,7 @@ struct tramp_pg {
 	struct tramp_pg *obj_next;
 	size_t size;
 	size_t capacity;
+	struct tramp_pg_shared shared;
 	_Alignas(_Alignof(void *)) char trampolines[];
 };
 
@@ -1199,12 +1224,16 @@ static struct tramp_pg *
 tramp_pg_new(Obj_Entry *obj)
 {
 	size_t capacity = tramp_pg_size;
+	size_t shared_len;
 	struct tramp_pg *pg;
 
 	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
 	    MAP_ANON | MAP_ALIGNED_SUPER, -1, 0);
 	(void)msetname(pg, capacity, "rtld:c18n:tramp");
-	pg->size = 0;
+	shared_len = tramp_pg_init_shared(&pg->shared, pg->trampolines);
+	if (shared_len > 0)
+		__clear_cache(pg->trampolines, pg->trampolines + shared_len);
+	pg->size = shared_len;
 	pg->capacity = capacity - offsetof(typeof(*pg), trampolines);
 	pg->obj_next = obj->c18n_tramp_pages;
 	obj->c18n_tramp_pages = pg;
@@ -1231,7 +1260,13 @@ tramp_pg_push(struct tramp_pg *pg, size_t len)
 		return (NULL);
 	pg->size = size;
 
-	tramp = cheri_bounds_set_exact(tramp, len);
+	/*
+	 * In shared-trampoline modes, stubs branch PC-relatively into the
+	 * shared bodies at the start of the trampoline page, so PCC must
+	 * retain the page's bounds rather than being narrowed to the stub.
+	 */
+	if (tramp_shared_mode == TRAMP_INLINE)
+		tramp = cheri_bounds_set_exact(tramp, len);
 	assert(cheri_tag_get(tramp));
 
 	return (tramp);
@@ -1418,6 +1453,8 @@ tramp_pgs_alloc(Obj_Entry *obj, const char buf[], const char *bufp, size_t len)
 	header = (struct tramp_header *)(tramp + (bufp - buf));
 	header->obj_next = obj->c18n_tramp_headers;
 	obj->c18n_tramp_headers = header;
+	if (tramp_shared_mode != TRAMP_INLINE)
+		tramp_patch_shared(header, &pg->shared);
 
 	/*
 	 * Ensure i- and d-cache coherency after writing executable code. The
@@ -1501,7 +1538,7 @@ tramp_make_entry(struct tramp_header *header, bool slow)
 	uint8_t *entry = header->entry;
 
 	if (ld_c18n_no_fast_path != NULL || slow)
-		entry += c18n_tramp_entry_slow_offset;
+		entry += tramp_entry_slow_offset();
 	entry = cheri_perms_clear(entry, FUNC_PTR_REMOVE_PERMS);
 #ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	entry = cheri_capmode(entry);
@@ -1638,7 +1675,7 @@ tramp_get_header(const void *data)
 	 * entry point.
 	 */
 	if (ld_c18n_no_fast_path != NULL)
-		data = (const char *)data - c18n_tramp_entry_slow_offset;
+		data = (const char *)data - tramp_entry_slow_offset();
 	data = __containerof(data, struct tramp_header, entry);
 	rlock_acquire(rtld_tramp_lock, &lockstate);
 	LIST_FOREACH(page, &tramp_pgs, link) {
@@ -1710,6 +1747,10 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 	int fd;
 	char *file;
 	struct stat st;
+
+	if (ld_c18n_shared_tramp != NULL && ld_c18n_utrace == NULL &&
+	    ld_c18n_overhead == NULL)
+		tramp_shared_mode = TRAMP_SHARED_POLY;
 
 	/*
 	 * Create memory mapping for compartmentalisation statistics.
