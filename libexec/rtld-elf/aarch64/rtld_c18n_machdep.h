@@ -58,21 +58,63 @@
 
 #ifdef IN_ASM
 
-.macro	get_untrusted_stk	reg
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
+.macro	get_untrusted_stk	reg
 	mov	\reg, UNTRUSTED_STACK
-#else
-	mrs	\reg, UNTRUSTED_STACK
-#endif
 .endmacro
 
 .macro	set_untrusted_stk	reg
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	mov	UNTRUSTED_STACK, \reg
-#else
-	msr	UNTRUSTED_STACK, \reg
-#endif
 .endmacro
+
+.macro	br_res			num
+	br	x\num
+.endmacro
+
+.macro	blr_res			num
+	blr	x\num
+.endmacro
+
+.macro	blr_exe			num
+	blr	x\num
+.endmacro
+
+.macro	ret_res
+	RETURN
+.endmacro
+
+.macro	ret_exe
+	RETURN
+.endmacro
+#else
+.macro	get_untrusted_stk	reg
+	mrs	\reg, UNTRUSTED_STACK
+.endmacro
+
+.macro	set_untrusted_stk	reg
+	msr	UNTRUSTED_STACK, \reg
+.endmacro
+
+.macro	br_res			num
+	brr	c\num
+.endmacro
+
+.macro	blr_res			num
+	blrr	c\num
+.endmacro
+
+.macro	blr_exe			num
+	blr	c\num
+.endmacro
+
+.macro	ret_res
+	retr	c30
+.endmacro
+
+.macro	ret_exe
+	ret	c30
+.endmacro
+#endif
 
 .macro	get_rtld_stk_tcb	reg1, reg2
 	mrs	STACK_TABLE_C, STACK_TABLE

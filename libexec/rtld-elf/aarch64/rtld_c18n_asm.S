@@ -154,11 +154,7 @@ ENTRY(create_untrusted_stk)
 	 */
 	mov	x28, xzr
 
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	br	x26
-#else
-	brr	c26
-#endif
+	br_res	26
 END(create_untrusted_stk)
 
 /*
@@ -194,11 +190,7 @@ ENTRY(tramp_hook)
 
 	restore_arguments
 
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	RETURN
-#else
-	retr	c30
-#endif
+	ret_res
 END(tramp_hook)
 
 /*
@@ -224,7 +216,7 @@ END(tramp_hook)
 
 #define	TRUSTED_STACK_C		c18
 
-TRAMP(tramp_push_frame)
+.macro	tramp_load_ids cid_label
 	mrs	TRUSTED_STACK_C, TRUSTED_STACK
 
 	/*
@@ -239,44 +231,27 @@ TRAMP(tramp_push_frame)
 	/*
 	 * Get the callee's compartment ID.
 	 */
-1:	movz	w13, #0			/* To be patched at runtime */
+\cid_label:
+	movz	w13, #0			/* To be patched at runtime */
+.endm
+
+.macro	tramp_fast_path slow_label
+	tramp_load_ids 1
 
 	/*
 	 * Tail-call the target if the caller's and callee's compartment IDs
 	 * match. Otherwise, go to the middle of the slow path.
 	 */
 	cmp	w12, w13
-	b.ne	5f
+	b.ne	\slow_label
 	/*
 	 * Load the target capability and overwrite c18.
 	 */
 2:	ldr	c18, #0			/* To be patched at runtime */
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	br	x18
-#else
-	brr	c18
-#endif
+	br_res	18
+.endm
 
-	/*
-	 * Entry point of the slow path.
-	 */
-3:	mrs	TRUSTED_STACK_C, TRUSTED_STACK
-
-	/*
-	 * Load the caller's compartment ID and the landing address from the
-	 * previous trusted frame.
-	 */
-	ldp	x10, x11, [TRUSTED_STACK_C, #TRUSTED_FRAME_CALLER]
-	/*
-	 * Extract the caller's compartment ID.
-	 */
-	ubfx	x12, x10, #32, #16
-	/*
-	 * Get the callee's compartment ID.
-	 */
-4:	movz	w13, #0			/* To be patched at runtime */
-
-5:
+.macro	tramp_push_body
 	/*
 	 * Get the stack lookup table.
 	 */
@@ -418,6 +393,15 @@ TRAMP(tramp_push_frame)
 	 * Install the TCB.
 	 */
 	set_tcb	c19
+.endm
+
+TRAMP(tramp_push_frame)
+	tramp_fast_path 5f
+	/*
+	 * Entry point of the slow path.
+	 */
+3:	tramp_load_ids 4
+5:	tramp_push_body
 TRAMPEND(tramp_push_frame)
 
 PATCH_POINT(tramp_push_frame, cid_fast, 1b)
@@ -460,11 +444,7 @@ TRAMP(tramp_call_hook)
 
 2:	mov	w10, #0		/* To be patched at runtime */
 3:	adr	c11, #0		/* To be patched at runtime */
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	blr	x12
-#else
-	blr	c12
-#endif
+	blr_exe	12
 TRAMPEND(tramp_call_hook)
 
 PATCH_POINT(tramp_call_hook, function, 1b)
@@ -493,11 +473,7 @@ TRAMPEND(tramp_clear_ret_args)
 TRAMP(tramp_invoke)
 	clrtag	TRUSTED_STACK_C, TRUSTED_STACK_C
 
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	blr	x28
-#else
-	blrr	c28
-#endif
+	blr_res	28
 TRAMPEND(tramp_invoke)
 
 TRAMP(tramp_count_return)
@@ -590,9 +566,5 @@ TRAMP(tramp_pop_frame)
 	mov	x17, xzr
 	mov	x18, xzr
 
-#ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
-	RETURN
-#else
-	retr	c30
-#endif
+	ret_res
 TRAMPEND(tramp_pop_frame)
