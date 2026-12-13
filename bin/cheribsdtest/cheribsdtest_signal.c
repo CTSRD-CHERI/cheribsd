@@ -284,8 +284,11 @@ CHERIBSDTEST(signal_returncap,
 	/* The purecap benchmark ABI does not bound PCC capabilities. */
 	expect = CHERI_CAP_USER_CODE_LENGTH;
 #elif defined(CHERIBSD_C18N_TESTS)
-	/* Signal handlers return to a c18n trampoline. */
-	expect = 0x300;
+	/*
+	 * Signal handlers return to a c18n trampoline. In shared-trampoline
+	 * mode, PCC retains the trampoline page's bounds (up to 4 MiB).
+	 */
+	expect = 0x400000;
 #else
 	/* 256 bytes should be more than enough to cover sigcode. */
 	expect = 0x100;

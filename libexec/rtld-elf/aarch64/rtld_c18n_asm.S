@@ -216,7 +216,10 @@ END(tramp_hook)
 
 #define	TRUSTED_STACK_C		c18
 
-.macro	tramp_load_ids cid_label
+.equ	TRAMP_MODE_INLINE,	0
+.equ	TRAMP_MODE_POLY,	1
+
+.macro	tramp_load_ids shared, cid_label
 	mrs	TRUSTED_STACK_C, TRUSTED_STACK
 
 	/*
@@ -231,27 +234,42 @@ END(tramp_hook)
 	/*
 	 * Get the callee's compartment ID.
 	 */
+.if \shared
+	ldr	x13, [c14, #TRAMP_HEADER_CALLEE]
+.else
 \cid_label:
 	movz	w13, #0			/* To be patched at runtime */
+.endif
 .endm
 
-.macro	tramp_fast_path slow_label
-	tramp_load_ids 1
+.macro	tramp_fast_path shared, slow_label
+	tramp_load_ids \shared, 1
 
 	/*
 	 * Tail-call the target if the caller's and callee's compartment IDs
-	 * match. Otherwise, go to the middle of the slow path.
+	 * match. Otherwise, go to the slow path.
+	 *
+	 * In shared mode, use subs instead of cmp to clear a capability tag.
 	 */
+.if \shared
+	subs	w18, w12, w13
+.else
 	cmp	w12, w13
+.endif
 	b.ne	\slow_label
 	/*
-	 * Load the target capability and overwrite c18.
+	 * Load the target capability and overwrite c14 (shared) or c18.
 	 */
+.if \shared
+	ldr	c14, [c14, #TRAMP_HEADER_TARGET]
+	br_res	14
+.else
 2:	ldr	c18, #0			/* To be patched at runtime */
 	br_res	18
+.endif
 .endm
 
-.macro	tramp_push_body
+.macro	tramp_push_body mode
 	/*
 	 * Get the stack lookup table.
 	 */
@@ -260,6 +278,8 @@ END(tramp_hook)
 	 * Load the caller's old stack top from the stack lookup table.
 	 */
 	ldr	c16, [STACK_TABLE_C, w12, uxtw #0]
+
+	stp	c19, c20, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 2)]
 	/*
 	 * Get the caller's current stack top.
 	 */
@@ -271,15 +291,16 @@ END(tramp_hook)
 	str	c15, [STACK_TABLE_C, w12, uxtw #0]
 	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
 	/*
-	 * Get the length of the stack lookup table.
+	 * Get the length of the stack lookup table. Use subs instead of cmp to
+	 * clear a capability tag.
 	 */
+.if \mode == TRAMP_MODE_INLINE
 	gclen	x14, STACK_TABLE_C
-
-	stp	c19, c20, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 2)]
-	/*
-	 * Use subs instead of cmp to clear a capability tag.
-	 */
 	subs	x16, x14, x13
+.else
+	gclen	x19, STACK_TABLE_C
+	subs	x16, x19, w13, uxtw
+.endif
 	/*
 	 * If the stack lookup table index is out-of-bounds, set it to zero.
 	 */
@@ -325,12 +346,17 @@ END(tramp_hook)
 	/*
 	 * Compute the number of return value registers. If the call is a tail-
 	 * call, it is the minimum of that of the caller and the callee.
-	 */
-7:	ubfm	x25, x23, #48, #0	/* To be patched at runtime */
-	/*
+	 *
 	 * Load the target capability.
 	 */
+.if \mode == TRAMP_MODE_INLINE
+7:	ubfm	x25, x23, #48, #0	/* To be patched at runtime */
 8:	ldr	c26, #0			/* To be patched at runtime */
+.else
+	ldr	c26, [c14, #TRAMP_HEADER_TARGET]
+	ubfx	x14, x13, #32, #16
+	and	x25, x14, x23, lsr #48
+.endif
 
 	stp	c27, c28, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 10)]
 	/*
@@ -396,12 +422,12 @@ END(tramp_hook)
 .endm
 
 TRAMP(tramp_push_frame)
-	tramp_fast_path 5f
+	tramp_fast_path 0, 5f
 	/*
 	 * Entry point of the slow path.
 	 */
-3:	tramp_load_ids 4
-5:	tramp_push_body
+3:	tramp_load_ids 0, 4
+5:	tramp_push_body TRAMP_MODE_INLINE
 TRAMPEND(tramp_push_frame)
 
 PATCH_POINT(tramp_push_frame, cid_fast, 1b)
@@ -568,3 +594,67 @@ TRAMP(tramp_pop_frame)
 
 	ret_res
 TRAMPEND(tramp_pop_frame)
+
+/*
+ * Shared trampoline templates (LD_C18N_SHARED_TRAMP).
+ */
+TRAMP(tramp_poly_push_frame)
+	tramp_fast_path 1, 9f
+9:	mrs	TRUSTED_STACK_C, TRUSTED_STACK
+	b	5f
+3:	tramp_load_ids 1, 4
+5:	tramp_push_body TRAMP_MODE_POLY
+TRAMPEND(tramp_poly_push_frame)
+
+PATCH_POINT(tramp_poly_push_frame, landing, 6b)
+
+.section	.rodata
+.globl	c18n_tramp_poly_body_slow_offset
+.balign	8
+.type	c18n_tramp_poly_body_slow_offset,%object
+c18n_tramp_poly_body_slow_offset:
+	.quad	3b - tramp_poly_push_frame
+.size	c18n_tramp_poly_body_slow_offset, . - c18n_tramp_poly_body_slow_offset
+
+TRAMP(tramp_clear_args_dynamic)
+	tst	w14, #(1 << 13)
+	csel	c9, c9, czr, eq
+	tst	w14, #(1 << 12)
+	csel	c8, c8, czr, eq
+	ubfx	w15, w14, #4, #8
+	cmp	w15, #0x80
+	csel	c7, c7, czr, lo
+	csel	c6, c6, czr, ls
+	cmp	w15, #0xe0
+	csel	c5, c5, czr, lo
+	csel	c4, c4, czr, ls
+	cmp	w15, #0xf8
+	csel	c3, c3, czr, lo
+	csel	c2, c2, czr, ls
+	cmp	w15, #0xfe
+	csel	c1, c1, czr, lo
+	csel	c0, c0, czr, ls
+TRAMPEND(tramp_clear_args_dynamic)
+
+TRAMP(tramp_poly_stub)
+1:	adr	c14, #0			/* To be patched: header */
+2:	b	.			/* To be patched: shared fast */
+3:	adr	c14, #0			/* To be patched: header */
+4:	b	.			/* To be patched: shared slow */
+.if (. - tramp_poly_stub) != TRAMP_POLY_STUB_SIZE
+.error "tramp_poly_stub size must match TRAMP_POLY_STUB_SIZE"
+.endif
+TRAMPEND(tramp_poly_stub)
+
+PATCH_POINT(tramp_poly_stub, header_fast, 1b)
+PATCH_POINT(tramp_poly_stub, branch_fast, 2b)
+PATCH_POINT(tramp_poly_stub, header_slow, 3b)
+PATCH_POINT(tramp_poly_stub, branch_slow, 4b)
+
+.section	.rodata
+.globl	c18n_tramp_poly_entry_slow_offset
+.balign	8
+.type	c18n_tramp_poly_entry_slow_offset,%object
+c18n_tramp_poly_entry_slow_offset:
+	.quad	3b - tramp_poly_stub
+.size	c18n_tramp_poly_entry_slow_offset, . - c18n_tramp_poly_entry_slow_offset

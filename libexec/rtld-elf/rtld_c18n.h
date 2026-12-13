@@ -56,6 +56,7 @@ extern uintptr_t sealer_pltgot;
 extern const char *ld_c18n_disable_env;
 extern const char *ld_c18n_enable_env;
 extern const char *ld_c18n_no_fast_path;
+extern const char *ld_c18n_shared_tramp;
 extern const char *ld_c18n_overhead;
 extern const char *ld_c18n_stats;
 extern const char *ld_c18n_switch_count;
@@ -268,13 +269,38 @@ struct tramp_code {
 	size_t code_len;
 };
 
+enum tramp_shared_mode {
+	TRAMP_INLINE,
+	TRAMP_SHARED_POLY,
+};
+
+struct tramp_pg_shared {
+	ptraddr_t poly_fast;
+	ptraddr_t poly_slow;
+};
 /*
  * Assembly function with non-standard ABI.
  */
 void tramp_hook(void);
 
+extern enum tramp_shared_mode tramp_shared_mode;
+size_t tramp_pg_init_shared(struct tramp_pg_shared *, char *);
 struct tramp_code tramp_emit_code(char *, const struct tramp_header *,
     struct func_sig);
+void tramp_patch(struct tramp_header *, uint8_t *,
+    const struct tramp_pg_shared *);
+
+#define	TRAMP_POLY_BLK_ENTRIES	(CACHE_LINE_SIZE / TRAMP_POLY_STUB_SIZE)
+
+struct tramp_poly_blk {
+	struct tramp_header headers[TRAMP_POLY_BLK_ENTRIES];
+	uint8_t stubs[TRAMP_POLY_BLK_ENTRIES][TRAMP_POLY_STUB_SIZE];
+};
+
+_Static_assert(CACHE_LINE_SIZE % TRAMP_POLY_STUB_SIZE == 0,
+    "CACHE_LINE_SIZE must be a multiple of TRAMP_POLY_STUB_SIZE");
+_Static_assert(sizeof(struct tramp_header) % TRAMP_POLY_STUB_SIZE == 0,
+    "struct tramp_header size must be a multiple of TRAMP_POLY_STUB_SIZE");
 
 void *tramp_intern(const Plt_Entry *, compart_id_t, const struct tramp_data *);
 struct tramp_header *tramp_get_header(const void *);

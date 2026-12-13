@@ -114,6 +114,22 @@ _Static_assert(
     SIG_FRAME_SIZE == sizeof(struct sigframe),
     "Unexpected struct sigframe size");
 
+_Static_assert(
+    TRAMP_HEADER_TARGET == offsetof(struct tramp_header, target),
+    "Unexpected tramp_header target offset");
+_Static_assert(
+    TRAMP_HEADER_CALLEE == offsetof(struct tramp_header, callee),
+    "Unexpected tramp_header callee offset");
+_Static_assert(
+    TRAMP_HEADER_CALLEE % sizeof(uint64_t) == 0,
+    "tramp_header callee must be 8-byte aligned");
+_Static_assert(
+    offsetof(struct tramp_header, zeros) == TRAMP_HEADER_CALLEE + 2,
+    "Unexpected tramp_header zeros offset");
+_Static_assert(
+    offsetof(struct tramp_header, sig_decompressed) == TRAMP_HEADER_CALLEE + 4,
+    "Unexpected tramp_header sig_decompressed offset");
+
 /*
  * Sealers for RTLD privileged information
  */
@@ -163,6 +179,10 @@ const char *ld_c18n_sig;
 /* Expose tagged frame pointers to trusted frames */
 const char *ld_c18n_unwind;
 
+/* Share trampoline push/pop code per trampoline page */
+const char *ld_c18n_shared_tramp;
+enum tramp_shared_mode tramp_shared_mode;
+
 /*
  * Compartmentalisation information exported to the kernel
  */
@@ -176,6 +196,7 @@ void *compart_tcb_marker = &compart_tcb_marker;
 
 /* Offset of a trampoline's slow path entry point relative to the fast path */
 extern const size_t c18n_tramp_entry_slow_offset;
+extern const size_t c18n_tramp_poly_entry_slow_offset;
 
 #define	INC_NUM_COMPART		(c18n_stats->rcs_compart++, comparts.size++)
 #define	INC_NUM_BYTES(n)						\
@@ -1191,6 +1212,7 @@ struct tramp_pg {
 	struct tramp_pg *obj_next;
 	size_t base;	/* Start offset of allocatable slots in trampolines[] */
 	size_t used;	/* Linear: bytes from base; blocked: slots allocated */
+	struct tramp_pg_shared shared;
 	_Alignas(CACHE_LINE_SIZE) char trampolines[];
 };
 
@@ -1276,6 +1298,83 @@ tramp_pg_linear_reflect(struct tramp_pg *pg, const void *p)
 static struct tramp_pg_ops tramp_pg_ops_linear = {
 	.alloc = tramp_pg_linear_alloc,
 	.reflect = tramp_pg_linear_reflect,
+};
+
+static void
+tramp_pg_blocked_init(struct tramp_pg *pg)
+{
+	size_t shared_len;
+
+	shared_len = tramp_pg_init_shared(&pg->shared, pg->trampolines);
+	if (shared_len > 0)
+		__clear_cache(pg->trampolines, pg->trampolines + shared_len);
+	pg->base = roundup2(shared_len, CACHE_LINE_SIZE);
+	pg->used = 0;
+}
+
+static bool
+tramp_pg_blocked_alloc(struct tramp_pg *pg, size_t pre_len, size_t code_len,
+    struct tramp_slot *slot)
+{
+	struct tramp_poly_blk *blk;
+	size_t n, idx;
+
+	assert(pre_len == 0);
+	assert(code_len == TRAMP_POLY_STUB_SIZE);
+	if (pg == NULL || (pg->used % TRAMP_POLY_BLK_ENTRIES == 0 &&
+	    pg->base + (pg->used / TRAMP_POLY_BLK_ENTRIES + 1) * sizeof(*blk) >
+	    tramp_pg_capacity()))
+		return (false);
+
+	n = pg->used++;
+	blk = (struct tramp_poly_blk *)(pg->trampolines + pg->base) +
+	    n / TRAMP_POLY_BLK_ENTRIES;
+	idx = n % TRAMP_POLY_BLK_ENTRIES;
+
+	assert(cheri_tag_get(&blk->headers[idx]));
+	assert(cheri_tag_get(&blk->stubs[idx]));
+
+	*slot = (struct tramp_slot) {
+		.header = &blk->headers[idx],
+		.code = blk->stubs[idx]
+	};
+	return (true);
+}
+
+static struct tramp_header *
+tramp_pg_blocked_reflect(struct tramp_pg *pg, const void *p)
+{
+	struct tramp_poly_blk *blk;
+	ptraddr_t base = (ptraddr_t)(pg->trampolines + pg->base);
+	ptraddr_t addr = (ptraddr_t)p;
+	size_t rel, blk_idx, blk_off, idx;
+	struct tramp_header *ret;
+
+	if (addr < base)
+		return (NULL);
+	rel = addr - base;
+	blk_idx = rel / sizeof(*blk);
+	blk_off = rel % sizeof(*blk);
+	if (blk_off < offsetof(struct tramp_poly_blk, stubs) ||
+	    (blk_off - offsetof(struct tramp_poly_blk, stubs)) %
+	    TRAMP_POLY_STUB_SIZE != 0)
+		return (NULL);
+	idx = (blk_off - offsetof(struct tramp_poly_blk, stubs)) /
+	    TRAMP_POLY_STUB_SIZE;
+	if (blk_idx * TRAMP_POLY_BLK_ENTRIES + idx >= pg->used)
+		return (NULL);
+	blk = (struct tramp_poly_blk *)(pg->trampolines + pg->base) + blk_idx;
+	ret = &blk->headers[idx];
+	if (cheri_tag_get(atomic_load_explicit(&ret->target,
+	    memory_order_relaxed)))
+		return (ret);
+	return (NULL);
+}
+
+static struct tramp_pg_ops tramp_pg_ops_blocked = {
+	.init = tramp_pg_blocked_init,
+	.alloc = tramp_pg_blocked_alloc,
+	.reflect = tramp_pg_blocked_reflect,
 };
 
 static struct tramp_pg *
@@ -1503,6 +1602,7 @@ tramp_pgs_alloc(Obj_Entry *obj, const struct tramp_header *header,
 	memcpy(slot.code,
 	    buf + code.pre_len + offsetof(struct tramp_header, entry),
 	    code.code_len);
+	tramp_patch(slot.header, slot.code, &pg->shared);
 
 	/*
 	 * Ensure i- and d-cache coherency after writing executable code. The
@@ -1803,6 +1903,10 @@ c18n_init(Obj_Entry *obj_rtld, Elf_Auxinfo *aux_info[])
 	char *file;
 	struct stat st;
 
+	if (ld_c18n_shared_tramp != NULL && ld_c18n_utrace == NULL &&
+	    ld_c18n_overhead == NULL)
+		tramp_shared_mode = TRAMP_SHARED_POLY;
+
 	/*
 	 * Create memory mapping for compartmentalisation statistics.
 	 */
@@ -1905,7 +2009,9 @@ c18n_init2(Obj_Entry *obj_rtld)
 	}
 	assert(tramp_pg_size > 0);
 	tramp_pg_ops_linear.slow_offset = c18n_tramp_entry_slow_offset;
-	tramp_ops = &tramp_pg_ops_linear;
+	tramp_pg_ops_blocked.slow_offset = c18n_tramp_poly_entry_slow_offset;
+	tramp_ops = tramp_shared_mode == TRAMP_SHARED_POLY ?
+	    &tramp_pg_ops_blocked : &tramp_pg_ops_linear;
 
 	/*
 	 * Turn function pointers to be inserted into objects' GOTs into
