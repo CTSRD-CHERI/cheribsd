@@ -131,6 +131,34 @@
 
 #else
 
+#define	SIG_DECOMPRESSED_INVALID	(1U << 15)
+
+/*
+ * Decompress a function signature into a 16-bit mask readily usable by
+ * trampolines:
+ * - bits [3:0]:  4-bit return-value-register mask (0b1111 >> ret_args)
+ * - bits [13:4]: clear-mask for argument registers c0..c9
+ * - bit 15:      set when signature is invalid
+ */
+static inline uint16_t
+func_sig_decompress(struct func_sig sig)
+{
+	uint16_t n_rets, args;
+
+	if (!sig.valid)
+		return (SIG_DECOMPRESSED_INVALID | 0xfU);
+
+	n_rets = 0xfU >> sig.ret_args;
+	args = (1U << sig.reg_args) - 1;
+	if (sig.ret_args == INDIRECT)
+		args |= 1U << 8;
+	if (sig.mem_args)
+		args |= 1U << 9;
+	args = (~args) & 0x3ffU;
+
+	return ((args << 4) | n_rets);
+}
+
 static inline void *
 get_trusted_tp(void)
 {

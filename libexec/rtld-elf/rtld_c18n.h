@@ -168,8 +168,6 @@ struct stk_table {
 
 #define	COMPART_ID_MAX		index_to_cid((stk_table_index) { -1 })
 
-#include "rtld_c18n_machdep.h"
-
 struct trusted_frame {
 	/*
 	 * Architecture-specific callee-saved registers, including fp, sp, and
@@ -219,13 +217,6 @@ int c18n_is_tramp(uintptr_t, const struct trusted_frame *);
  */
 #define	DT_CHERI_C18N_SIG	0x60000100	/* function signature (c18n) */
 
-#define	C18N_SIG_FORMAT_STRING	\
-    "(valid = %d, reg_args = %d, mem_args = %d, ret_args = %d)"
-#define	C18N_SIG_FORMAT(sig)	\
-    (sig.valid), (sig.reg_args), (sig.mem_args), (sig.ret_args)
-
-typedef uint8_t func_sig_int;
-
 /* Must not be reordered */
 enum tramp_ret_args {
 	TWO,
@@ -240,6 +231,8 @@ struct func_sig {
 	unsigned char reg_args : 4;
 	unsigned char valid : 1;
 };
+
+#include "rtld_c18n_machdep.h"
 
 struct tramp_data {
 	void *target;
@@ -261,8 +254,8 @@ struct tramp_header {
 	 * header.
 	 */
 	const Obj_Entry *defobj;
-	size_t symnum;
-	struct func_sig sig;
+	uint16_t sig_decompressed;
+	Elf32_Word symnum;
 	_Alignas(INST_ALIGN) uint8_t entry[];
 };
 
@@ -276,12 +269,6 @@ size_t tramp_compile(char **, const struct tramp_data *);
 void *tramp_intern(const Plt_Entry *, compart_id_t, const struct tramp_data *);
 struct tramp_header *tramp_get_header(const void *);
 struct func_sig sigtab_get(const Obj_Entry *, unsigned long);
-
-static inline long
-func_sig_to_otype(struct func_sig sig)
-{
-	return (sig.ret_args | (sig.mem_args << 2) | (sig.reg_args << 3));
-}
 
 static inline bool
 func_sig_legal(struct func_sig sig)
