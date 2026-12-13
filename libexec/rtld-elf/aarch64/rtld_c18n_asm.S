@@ -224,7 +224,7 @@ END(tramp_hook)
 
 #define	TRUSTED_STACK_C		c18
 
-TRAMP(tramp_push_frame)
+.macro	tramp_load_ids cid_label
 	mrs	TRUSTED_STACK_C, TRUSTED_STACK
 
 	/*
@@ -239,14 +239,19 @@ TRAMP(tramp_push_frame)
 	/*
 	 * Get the callee's compartment ID.
 	 */
-1:	movz	w13, #0			/* To be patched at runtime */
+\cid_label:
+	movz	w13, #0			/* To be patched at runtime */
+.endm
+
+.macro	tramp_fast_path slow_label
+	tramp_load_ids 1
 
 	/*
 	 * Tail-call the target if the caller's and callee's compartment IDs
 	 * match. Otherwise, go to the middle of the slow path.
 	 */
 	cmp	w12, w13
-	b.ne	5f
+	b.ne	\slow_label
 	/*
 	 * Load the target capability and overwrite c18.
 	 */
@@ -256,27 +261,9 @@ TRAMP(tramp_push_frame)
 #else
 	brr	c18
 #endif
+.endm
 
-	/*
-	 * Entry point of the slow path.
-	 */
-3:	mrs	TRUSTED_STACK_C, TRUSTED_STACK
-
-	/*
-	 * Load the caller's compartment ID and the landing address from the
-	 * previous trusted frame.
-	 */
-	ldp	x10, x11, [TRUSTED_STACK_C, #TRUSTED_FRAME_CALLER]
-	/*
-	 * Extract the caller's compartment ID.
-	 */
-	ubfx	x12, x10, #32, #16
-	/*
-	 * Get the callee's compartment ID.
-	 */
-4:	movz	w13, #0			/* To be patched at runtime */
-
-5:
+.macro	tramp_push_body
 	/*
 	 * Get the stack lookup table.
 	 */
@@ -285,6 +272,8 @@ TRAMP(tramp_push_frame)
 	 * Load the caller's old stack top from the stack lookup table.
 	 */
 	ldr	c16, [STACK_TABLE_C, w12, uxtw #0]
+
+	stp	c19, c20, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 2)]
 	/*
 	 * Get the caller's current stack top.
 	 */
@@ -300,8 +289,6 @@ TRAMP(tramp_push_frame)
 	 * Get the length of the stack lookup table.
 	 */
 	gclen	x14, STACK_TABLE_C
-
-	stp	c19, c20, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 2)]
 	/*
 	 * Use subs instead of cmp to clear a capability tag.
 	 */
@@ -428,6 +415,15 @@ TRAMP(tramp_push_frame)
 	 * Install the TCB.
 	 */
 	set_tcb	c19
+.endm
+
+TRAMP(tramp_push_frame)
+	tramp_fast_path 5f
+	/*
+	 * Entry point of the slow path.
+	 */
+3:	tramp_load_ids 4
+5:	tramp_push_body
 TRAMPEND(tramp_push_frame)
 
 PATCH_POINT(tramp_push_frame, cid_fast, 1b)
