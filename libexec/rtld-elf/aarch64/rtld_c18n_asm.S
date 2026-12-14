@@ -284,8 +284,11 @@ TRAMP(tramp_push_frame)
 	 * Get the caller's current stack top.
 	 */
 	get_untrusted_stk	c15
+	scvalue	c15, c16, x15
 	/*
-	 * Store the caller's current stack top in the stack lookup table.
+	 * Store the caller's current stack top in the stack lookup table. The
+	 * current stack top is rederived from the old stack top to inductively
+	 * guarantee that the stack has not been swapped.
 	 */
 	str	c15, [STACK_TABLE_C, w12, uxtw #0]
 	/*
