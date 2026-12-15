@@ -90,7 +90,7 @@ static const char *const resume_state_names[] = {
 #define FORCE_SUSPEND_TIMEOUT_MS 200
 
 
-static void suspend_timer_callback(unsigned long context);
+static void suspend_timer_callback(uintptr_t context);
 #ifdef notyet
 static int vchiq_proc_add_instance(VCHIQ_INSTANCE_T instance);
 static void vchiq_proc_remove_instance(VCHIQ_INSTANCE_T instance);
@@ -1065,7 +1065,7 @@ _CF32_FORK(
 				}
 ,
 				if (copy_to_user((void __user *)(
-					(size_t)args.buf +
+					(uintptr_t)args.buf +
 					count * sizeof(VCHIQ_COMPLETION_DATA_T)),
 					completion,
 					sizeof(VCHIQ_COMPLETION_DATA_T)) != 0) {
@@ -1985,7 +1985,7 @@ vchiq_arm_init_state(VCHIQ_STATE_T *state, VCHIQ_ARM_STATE_T *arm_state)
 		arm_state->suspend_timer_timeout = SUSPEND_TIMER_TIMEOUT_MS;
 		arm_state->suspend_timer_running = 0;
 		vchiq_init_timer(&arm_state->suspend_timer);
-		arm_state->suspend_timer.data = (unsigned long)(state);
+		arm_state->suspend_timer.data = (uintptr_t)(state);
 		arm_state->suspend_timer.function = suspend_timer_callback;
 
 		arm_state->first_connect = 0;
@@ -2821,7 +2821,7 @@ vchiq_release_service_internal(VCHIQ_SERVICE_T *service)
 	return vchiq_release_internal(service->state, service);
 }
 
-static void suspend_timer_callback(unsigned long context)
+static void suspend_timer_callback(uintptr_t context)
 {
 	VCHIQ_STATE_T *state = (VCHIQ_STATE_T *)context;
 	VCHIQ_ARM_STATE_T *arm_state = vchiq_platform_get_arm_state(state);

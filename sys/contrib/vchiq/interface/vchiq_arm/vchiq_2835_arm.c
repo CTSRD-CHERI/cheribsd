@@ -56,7 +56,7 @@ MALLOC_DEFINE(M_VCPAGELIST, "vcpagelist", "VideoCore pagelist memory");
 #define TOTAL_SLOTS (VCHIQ_SLOT_ZERO_SLOTS + 2 * 32)
 
 #define VCHIQ_DOORBELL_IRQ IRQ_ARM_DOORBELL_0
-#define VCHIQ_ARM_ADDRESS(x) ((void *)PHYS_TO_VCBUS(pmap_kextract((vm_offset_t)(x))))
+#define VCHIQ_ARM_ADDRESS(x) ((void *)(uintptr_t)PHYS_TO_VCBUS(pmap_kextract((vm_offset_t)(x))))
 
 #include "vchiq_arm.h"
 #include "vchiq_2835.h"
@@ -141,7 +141,7 @@ invalidate_cachelines_in_range_of_ppage(
         if (!dst){
                 return ENOMEM;
 	}
-	cpu_dcache_inv_range((void *)((vm_offset_t)dst + offset), count);
+	cpu_dcache_inv_range(dst + offset, count);
 	pmap_quick_remove_page((vm_offset_t)dst);
 	return 0;
 }
@@ -541,14 +541,14 @@ create_pagelist(char __user *buf, size_t count, unsigned short type,
 
 	size_t run_ceil = g_long_bulk_space ? 0x100 : PAGE_SIZE;
 	unsigned int pg_addr_rshift = g_long_bulk_space ? 4 : 0;
-	base_addr = (void *) VM_PAGE_TO_VC_BULK_PAGE(pages[0]);
+	base_addr = (void *)(uintptr_t)VM_PAGE_TO_VC_BULK_PAGE(pages[0]);
 	next_addr = base_addr + PAGE_SIZE;
 	addridx = 0;
 	run = 0;
 #define _PG_BLOCK(base,run) \
 		((((size_t) (base)) >> pg_addr_rshift) & ~(run_ceil-1)) + (run)
 	for (i = 1; i < num_pages; i++) {
-		addr = (void *)VM_PAGE_TO_VC_BULK_PAGE(pages[i]);
+		addr = (void *)(uintptr_t)VM_PAGE_TO_VC_BULK_PAGE(pages[i]);
 		if ((addr == next_addr) && (run < run_ceil - 1)) {
 			next_addr += PAGE_SIZE;
 			run++;

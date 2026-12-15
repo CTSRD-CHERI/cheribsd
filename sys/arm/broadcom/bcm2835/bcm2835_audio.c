@@ -250,7 +250,7 @@ bcm2835_audio_callback(void *param, const VCHI_CALLBACK_REASON_T reason, void *m
 		unsigned int signaled = 0;
 		struct bcm2835_audio_chinfo *ch ;
 #if defined(__aarch64__)
-		ch = (void *) ((((size_t)m.u.complete.callback) << 32)
+		ch = (void *) ((((uintptr_t)m.u.complete.callback) << 32)
 		    | ((size_t)m.u.complete.cookie));
 #else
 		ch = (void *) (m.u.complete.cookie);

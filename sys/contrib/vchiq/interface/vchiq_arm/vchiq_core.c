@@ -418,7 +418,7 @@ vchiq_set_conn_state(VCHIQ_STATE_T *state, VCHIQ_CONNSTATE_T newstate)
 }
 
 #define ACTUAL_EVENT_SEM_ADDR(ref,offset)\
-	((struct semaphore *)(((size_t) ref) + ((size_t) offset)))
+	((struct semaphore *)(((uintptr_t) ref) + ((size_t) offset)))
 static inline void
 remote_event_create(VCHIQ_STATE_T *ref, REMOTE_EVENT_T *event)
 {

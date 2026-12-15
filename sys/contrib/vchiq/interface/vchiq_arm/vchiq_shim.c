@@ -444,7 +444,7 @@ int32_t vchi_msg_hold(VCHI_SERVICE_HANDLE_T handle,
 	*msg_size = header->size;
 
 	message_handle->service =
-		(struct opaque_vchi_service_t *)(unsigned long)service->handle;
+		(struct opaque_vchi_service_t *)(uintptr_t)service->handle;
 	message_handle->message = header;
 
 	return 0;

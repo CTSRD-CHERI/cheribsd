@@ -54,7 +54,7 @@ static void
 run_timer(void *arg)
 {
 	struct timer_list *t = (struct timer_list *) arg;
-	void (*function)(unsigned long);
+	void (*function)(uintptr_t);
 
 	mtx_lock_spin(&t->mtx);
 	if (callout_pending(&t->callout)) {
@@ -88,7 +88,7 @@ vchiq_init_timer(struct timer_list *t)
 }
 
 void
-vchiq_setup_timer(struct timer_list *t, void (*function)(unsigned long), unsigned long data)
+vchiq_setup_timer(struct timer_list *t, void (*function)(uintptr_t), uintptr_t data)
 {
 	t->function = function;
 	t->data = data;

@@ -192,12 +192,12 @@ struct timer_list {
 	struct callout callout;
 
 	unsigned long expires;
-	void (*function)(unsigned long);
-	unsigned long data;
+	void (*function)(uintptr_t);
+	uintptr_t data;
 };
 
 void vchiq_init_timer(struct timer_list *t);
-void vchiq_setup_timer(struct timer_list *t, void (*function)(unsigned long), unsigned long data);
+void vchiq_setup_timer(struct timer_list *t, void (*function)(uintptr_t), uintptr_t data);
 void vchiq_mod_timer(struct timer_list *t, unsigned long expires);
 void vchiq_add_timer(struct timer_list *t);
 int vchiq_del_timer(struct timer_list *t);
