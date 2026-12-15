@@ -482,6 +482,8 @@ dsp_io_ops(struct dsp_cdevpriv *priv, struct uio *buf)
 		ch = &priv->wrch;
 		chn_io = chn_write;
 		break;
+	default:
+		__assert_unreachable();
 	}
 
 	runpid = buf->uio_td->td_proc->p_pid;
