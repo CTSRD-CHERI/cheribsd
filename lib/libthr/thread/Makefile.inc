@@ -1,5 +1,5 @@
 # thr sources
-.PATH: ${LIBTHR_SRCTOP}/thread
+.PATH: ${.CURDIR}/thread
 
 SRCS+= \
 	thr_affinity.c \
