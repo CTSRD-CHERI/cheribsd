@@ -170,6 +170,7 @@ freebsd64_ptrace(struct thread *td, struct freebsd64_ptrace_args *uap)
 		struct ptrace_sc_ret psr;
 		int ptevents;
 		struct ptrace_child *children;
+		char sv_name[32];
 	} r;
 	union {
 		struct ptrace_io_desc64 piod;
@@ -342,6 +343,13 @@ freebsd64_ptrace(struct thread *td, struct freebsd64_ptrace_args *uap)
 		else
 			addr = &r.children;
 		break;
+	case PT_GET_ABI_NAME:
+		if (uap->data < 0) {
+			error = EINVAL;
+			break;
+		}
+		data = sizeof(r.sv_name);
+		break;
 	case PTINTERNAL_FIRST ... PTINTERNAL_LAST:
 		error = EINVAL;
 		break;
@@ -432,6 +440,11 @@ freebsd64_ptrace(struct thread *td, struct freebsd64_ptrace_args *uap)
 			    td->td_retval[0] * sizeof(struct ptrace_child));
 			free(r.children, M_TEMP);
 		}
+		break;
+	case PT_GET_ABI_NAME:
+		error = uap->data <= strlen(r.sv_name) ? ENOMEM :
+		    copyout(&r.sv_name, USER_PTR(uap->addr, uap->data),
+		    strlen(r.sv_name) + 1);
 		break;
 	}
 
