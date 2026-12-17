@@ -281,15 +281,15 @@ TRAMP(tramp_push_frame)
 	 */
 	ldr	c16, [STACK_TABLE_C, w12, uxtw #0]
 	/*
-	 * Get the caller's current stack top and rederive it from the old stack
-	 * top to inductively guarantee that the stack has not been swapped.
+	 * Get the caller's current stack top.
 	 */
 	get_untrusted_stk	c15
-	scvalue	c15, c16, x15
 	/*
-	 * Store the caller's current stack top in the stack lookup table.
+	 * Store the caller's current stack top in the stack lookup table and
+	 * save the current and old stack tops in the trusted frame.
 	 */
 	str	c15, [STACK_TABLE_C, w12, uxtw #0]
+	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
 	/*
 	 * Get the length of the stack lookup table.
 	 */
@@ -299,16 +299,17 @@ TRAMP(tramp_push_frame)
 	/*
 	 * Use subs instead of cmp to clear a capability tag.
 	 */
-	subs	x19, x14, x13
+	subs	x16, x14, x13
 	/*
 	 * If the stack lookup table index is out-of-bounds, set it to zero.
 	 */
 	csel	w20, w13, wzr, hi
 	/*
-	 * Load the callee's stack if the stack lookup table index is within
-	 * bounds. Otherwise the resolver will be loaded.
+	 * Load the callee's stack and TCB if the stack lookup table index is
+	 * within bounds. Otherwise the resolver will be loaded.
 	 */
-	ldr	c17, [STACK_TABLE_C, w20, uxtw #0]
+	add	STACK_TABLE_C, STACK_TABLE_C, x20
+	ldp	c17, c19, [STACK_TABLE_C]
 	/*
 	 * The tag of the return capability is set iff the condition flag is cs.
 	 */
@@ -351,20 +352,11 @@ TRAMP(tramp_push_frame)
 	 */
 8:	ldr	c26, #0			/* To be patched at runtime */
 
-	/*
-	 * Save the caller's current stack top and old stack top.
-	 */
-	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
-	/*
-	 * Get the permissions of the loaded value.
-	 */
-	gcperm	x16, c17
-
 	stp	c27, c28, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 10)]
 	/*
 	 * The resolver is loaded iff the condition flag is ne.
 	 */
-	ands	x27, x16, #(1 << 15)
+	ands	x27, x19, #1
 	/*
 	 * If the resolver is loaded, keep the stack unchanged. Otherwise,
 	 * install the callee's stack.

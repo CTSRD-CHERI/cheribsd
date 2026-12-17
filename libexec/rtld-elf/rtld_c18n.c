@@ -700,7 +700,10 @@ expand_stk_table(struct stk_table *old, size_t capacity)
 	capacity -= offsetof(typeof(*table), entries);
 	capacity /= sizeof(*table->entries);
 
-	table->resolver = create_untrusted_stk;
+	table->resolver = (struct stk_table_entry) {
+		.stack = create_untrusted_stk,
+		.tcb = STK_TABLE_UNALLOCATED,
+	};
 	table->meta = c18n_malloc(sizeof(*table->meta) +
 	    sizeof(*table->meta->compart_stk) * capacity);
 
@@ -722,6 +725,7 @@ expand_stk_table(struct stk_table *old, size_t capacity)
 		table->meta->compart_stk[i] = (struct stk_table_stk_info) {};
 		table->entries[i] = (struct stk_table_entry) {
 			.stack = create_untrusted_stk,
+			.tcb = STK_TABLE_UNALLOCATED,
 		};
 	}
 
@@ -858,7 +862,9 @@ init_stk_table(struct stk_table *table, struct tcb_wrapper *wrap)
 		.size = size,
 		.begin = sp
 	};
-	table->entries[RTLD_COMPART_ID].stack = sp + size;
+	table->entries[RTLD_COMPART_ID] = (struct stk_table_entry) {
+		.stack = sp + size,
+	};
 
 	/*
 	 * Push a dummy trusted frame indicating that the 'root' compartment is
@@ -903,7 +909,9 @@ get_or_create_untrusted_stk(compart_id_t cid, struct stk_table **tablep)
 		.size = size,
 		.begin = stk - size
 	};
-	table->entries[cid].stack = cheri_perms_clear(stk, CHERI_PERM_SW_VMEM);
+	table->entries[cid] = (struct stk_table_entry) {
+		.stack = cheri_perms_clear(stk, CHERI_PERM_SW_VMEM),
+	};
 
 	atomic_fetch_add_explicit(&c18n_stats->rcs_ustack, 1,
 	    memory_order_relaxed);
@@ -1965,6 +1973,7 @@ _rtld_thr_exit(long *state)
 	table->meta->compart_stk[i] = (struct stk_table_stk_info) {};
 	table->entries[i] = (struct stk_table_entry) {
 		.stack = create_untrusted_stk,
+		.tcb = STK_TABLE_UNALLOCATED,
 	};
 
 	/*
@@ -1991,6 +2000,7 @@ _rtld_thr_exit(long *state)
 		*data = (struct stk_table_stk_info) {};
 		table->entries[i] = (struct stk_table_entry) {
 			.stack = create_untrusted_stk,
+			.tcb = STK_TABLE_UNALLOCATED,
 		};
 	}
 
@@ -2205,7 +2215,10 @@ found:
 	 * be located in register STACK_TABLE_N. Check if this is the case.
 	 */
 	table_reg = &ucp->uc_mcontext.mc_capregs.cap_x[STACK_TABLE_N];
-	if (!cheri_is_equal_exact(table, *table_reg))
+	if (cheri_is_equal_exact(cheri_offset_set(table, 0),
+	    cheri_offset_set(*table_reg, 0)))
+		table = (struct stk_table *)*table_reg;
+	else
 		table_reg = NULL;
 
 	signal_dispatcher(sig, info, ucp);
@@ -2224,10 +2237,12 @@ found:
 	table = get_stk_table();
 
 	/*
-	 * Update the register containing the stack lookup table if needed.
+	 * Update the register containing the stack lookup table if needed,
+	 * preserving any in-flight entry offset.
 	 */
 	if (table_reg != NULL)
-		*table_reg = (uintptr_t)table;
+		*table_reg = (uintptr_t)cheri_offset_set(table,
+		    cheri_offset_get(*table_reg));
 
 	/*
 	 * Emulate a compartment return from RTLD to the interrupted

@@ -52,7 +52,7 @@
 #endif
 #define	STACK_TABLE_N		17
 #define	STACK_TABLE_C		__CONCAT(c, STACK_TABLE_N)
-#define	STACK_TABLE_RTLD	32
+#define	STACK_TABLE_RTLD	48
 
 #ifdef IN_ASM
 

@@ -85,16 +85,13 @@ struct stk_table_metadata {
 	struct stk_table_stk_info compart_stk[];
 };
 
+#define	STK_TABLE_UNALLOCATED	((void *)(uintptr_t)1)
+
 struct stk_table {
-	/*
-	 * This field contains the stack resolver when the table is installed in
-	 * a thread. When the thread exits and the table awaits to be garbage-
-	 * collected, this field points to the next element of a linked list.
-	 */
-	union {
-		void (*resolver)(void);
-		SLIST_ENTRY(stk_table) next;
-	};
+	struct stk_table_entry {
+		void *stack;
+		struct tcb *tcb;
+	} resolver;
 	/*
 	 * This field points to a structure containing metadata about the table.
 	 * The metadata is not stored in-line so that the frequently-accessed
@@ -104,10 +101,7 @@ struct stk_table {
 	/*
 	 * The i-th entry contains the current stack top of compartment i.
 	 */
-	struct stk_table_entry {
-		void *stack;
-		void *reserved;
-	} entries[];
+	struct stk_table_entry entries[];
 };
 
 #define	cid_to_index_raw(cid)						\
