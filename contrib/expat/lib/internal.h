@@ -160,7 +160,7 @@ union expat_align {
   long long l;
   void *p;
 };
-#define EXPAT_MALLOC_ALIGNMENT sizeof(union expat_align) // largest parser (sub)member
+#define EXPAT_MALLOC_ALIGNMENT sizeof(union expat_align)
 #define EXPAT_MALLOC_PADDING ((EXPAT_MALLOC_ALIGNMENT) - sizeof(size_t))
 
 /* NOTE END */
