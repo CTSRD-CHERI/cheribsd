@@ -2023,7 +2023,6 @@ static struct sigaction sigactions[_SIG_MAXSIG];
 void _rtld_sighandler_init(__siginfohandler_t *);
 void _rtld_sighandler(int, siginfo_t *, void *);
 void _rtld_siginvoke(int, siginfo_t *, ucontext_t *, const struct sigaction *);
-int _rtld_sigaction(int, const struct sigaction *, struct sigaction *);
 
 static void
 sigdispatch(int sig, siginfo_t *info, void *_ucp)
@@ -2357,6 +2356,12 @@ _rtld_siginvoke(int sig, siginfo_t *info, ucontext_t *ucp,
 	set_trusted_stk(ntf->previous);
 }
 
+/*
+ * Returns 0 on success, or -errno on failure so callers in another compartment
+ * do not lose the error stored in RTLD's private errno.
+ */
+int _rtld_sigaction(int, const struct sigaction *, struct sigaction *);
+
 int
 _rtld_sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
 {
@@ -2365,8 +2370,10 @@ _rtld_sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
 	sigset_t nset, oset;
 	int ret;
 
-	if (!C18N_ENABLED)
-		return (__sys_sigaction(sig, act, oact));
+	if (!C18N_ENABLED) {
+		ret = __sys_sigaction(sig, act, oact);
+		return (ret == 0 ? 0 : -errno);
+	}
 
 	/*
 	 * Make the function re-entrant by blocking all signals.
@@ -2390,7 +2397,6 @@ _rtld_sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
 	}
 
 	ret = __sys_sigaction(sig, nactp, &oact2);
-
 	if (ret == 0) {
 		slot = &sigactions[sig - 1];
 		if (oact != NULL) {
@@ -2402,7 +2408,8 @@ _rtld_sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
 		}
 		if (act != NULL)
 			*slot = act2;
-	}
+	} else
+		ret = -errno;
 
 	sigprocmask(SIG_SETMASK, &oset, NULL);
 
