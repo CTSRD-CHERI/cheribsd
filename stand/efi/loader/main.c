@@ -1099,7 +1099,7 @@ out:
 static void
 read_loader_env(const char *name, char *def_fn, bool once)
 {
-	UINTN len;
+	size_t len;
 	char *fn, *freeme = NULL;
 
 	len = 0;
