@@ -3769,7 +3769,8 @@ obj_from_addr(const void *addr)
 	if (C18N_ENABLED) {
 		header = tramp_get_header(addr);
 		if (header != NULL)
-			return (__DECONST(Obj_Entry *, header->defobj));
+			addr = atomic_load_explicit(&header->target,
+			    memory_order_relaxed);
 	}
 #endif
 
@@ -5029,17 +5030,12 @@ dladdr(const void *addr, Dl_info *info)
 	rlock_acquire(rtld_bind_lock, &lockstate);
 #ifdef CHERI_LIB_C18N
 	if (C18N_ENABLED && (header = tramp_get_header(addr)) != NULL) {
-		/*
-		 * addr is a trampoline.  Use the object that defines the
-		 * wrapped function and look up its symbols by the real
-		 * function address rather than the trampoline address.
-		 */
-		obj = __DECONST(Obj_Entry *, header->defobj);
+		/* Get the target of the trampoline */
 		addr = atomic_load_explicit(&header->target,
 		    memory_order_relaxed);
-	} else
+	}
 #endif
-		obj = obj_from_addr(addr);
+	obj = obj_from_addr(addr);
 	if (obj == NULL) {
 		_rtld_error("No shared object contains address");
 		lock_release(rtld_bind_lock, &lockstate);

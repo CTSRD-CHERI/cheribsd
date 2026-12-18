@@ -131,18 +131,18 @@ tramp_compile(char **entry, const struct tramp_data *data)
 	if (count)
 		count_off = COPY_VALUE(&c18n_stats->rcs_switch);
 
+	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
 	*(struct tramp_header *)(buf + size) = (struct tramp_header) {
 		.target = data->target,
-		.defobj = data->defobj,
 		.symnum = data->def == NULL ?
 		    0 : data->def - data->defobj->symtab,
-		.sig_decompressed = func_sig_decompress(data->sig)
+		.sig_decompressed = func_sig_decompress(data->sig),
+		.callee = cid_to_index(callee)
 	};
 	header_off = size;
 	target_off = size + offsetof(struct tramp_header, target);
 	*entry = buf + size;
 	size += offsetof(struct tramp_header, entry);
-	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
 
 	COPY(push_frame);
 	PATCH_MOV(push_frame, cid_fast, cid_to_index(callee).val);

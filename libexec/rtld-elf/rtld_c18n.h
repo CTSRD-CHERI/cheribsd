@@ -249,11 +249,12 @@ struct tramp_header {
 	 */
 	_Atomic(void *) target;
 	/*
-	 * INVARIANT: This field must be the last tagged member of the
-	 * trampoline. Trampoline reflection relies on this to locate the
-	 * header.
+	 * Place callee, zeros, and sig_decompressed in one 8-byte-aligned word
+	 * so shared trampolines can load callee (in w13) and sig_decompressed
+	 * (in bits [47:32] of x13) with a single load.
 	 */
-	const Obj_Entry *defobj;
+	stk_table_index callee;
+	uint16_t zeros;
 	uint16_t sig_decompressed;
 	Elf32_Word symnum;
 	_Alignas(INST_ALIGN) uint8_t entry[];

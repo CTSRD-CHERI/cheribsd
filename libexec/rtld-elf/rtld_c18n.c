@@ -1385,10 +1385,23 @@ tramp_hook_impl(int event, const struct tramp_header *hdr,
 	struct utrace_c18n ut;
 
 	if (ld_c18n_utrace != NULL) {
-		if (hdr->symnum == 0)
+		if (hdr->symnum == 0) {
 			sym = "<unknown>";
-		else
-			sym = symname(hdr->defobj, hdr->symnum);
+			strlcpy(ut.symbol, sym, sizeof(ut.symbol));
+		} else {
+			const Obj_Entry *obj;
+			RtldLockState lockstate;
+			const void *target;
+
+			target = atomic_load_explicit(&hdr->target,
+			    memory_order_relaxed);
+			rlock_acquire(rtld_bind_lock, &lockstate);
+			obj = obj_from_addr(target);
+			sym = obj != NULL ? symname(obj, hdr->symnum) :
+			    "<unknown>";
+			strlcpy(ut.symbol, sym, sizeof(ut.symbol));
+			lock_release(rtld_bind_lock, &lockstate);
+		}
 		callee = comparts.data[index_to_cid(tf->callee)].name;
 		caller = comparts.data[index_to_cid(tf->caller)].name;
 
@@ -1399,7 +1412,6 @@ tramp_hook_impl(int event, const struct tramp_header *hdr,
 		ut.sp = tf->state.sp;
 		ut.osp = tf->state.osp;
 		ut.previous = tf->previous;
-		strlcpy(ut.symbol, sym, sizeof(ut.symbol));
 		strlcpy(ut.callee, callee, sizeof(ut.callee));
 		strlcpy(ut.caller, caller, sizeof(ut.caller));
 		utrace(&ut, sizeof(ut));
@@ -1450,9 +1462,9 @@ tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
 	    (func_sig_decompress(data->sig) & ~found->sig_decompressed) == 0,
 	    "Incompatible signatures for function %s: %s requests %" PRIx16
 	    " but %s provides %" PRIx16,
-	    symname(found->defobj, found->symnum),
+	    symname(data->defobj, found->symnum),
 	    reqobj != NULL ? reqobj->path : "", func_sig_decompress(data->sig),
-	    found->defobj->path, found->sig_decompressed);
+	    data->defobj->path, found->sig_decompressed);
 
 	if (!cheri_tag_get(data->target))
 		return;
@@ -1481,7 +1493,7 @@ tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
 	rtld_require(cheri_is_equal_exact(found_target, data->target),
 	    "c18n: Incompatible capability metadata for function %s: "
 	    "found %#p, requested %#p",
-	    symname(found->defobj, found->symnum), found_target, data->target);
+	    symname(data->defobj, found->symnum), found_target, data->target);
 }
 
 #define	C18N_MAX_TRAMP_SIZE	768
@@ -1668,10 +1680,11 @@ tramp_get_header(const void *data)
 		 * actual trampoline header.
 		 */
 		if (__is_aligned(ret, _Alignof(typeof(*ret))) &&
-		    cheri_tag_get(ret->defobj))
+		    cheri_tag_get(atomic_load_explicit(&ret->target,
+		    memory_order_relaxed)))
 			/*
 			 * If the rederived pointer is correctly aligned and
-			 * the `defobj` field is tagged, then it must point to
+			 * the `target` field is tagged, then it must point to
 			 * the actual trampoline header.
 			 */
 			header = ret;
@@ -2302,9 +2315,7 @@ _rtld_siginvoke(int sig, siginfo_t *info, ucontext_t *ucp,
 	 * If the signal handler is not already wrapped by a trampoline, wrap it
 	 * in one.
 	 */
-	callee = compart_id_for_address(header->defobj,
-	    (ptraddr_t)atomic_load_explicit(&header->target,
-		memory_order_relaxed));
+	callee = index_to_cid(header->callee);
 	callee_idx = cid_to_index(callee);
 
 	/*
