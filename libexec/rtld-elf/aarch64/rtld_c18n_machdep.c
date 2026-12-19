@@ -43,33 +43,9 @@
 /*
  * Trampolines
  */
-size_t
-tramp_compile(char **entry, const struct tramp_data *data)
-{
-#define IMPORT(template)				\
+#define	IMPORT(template)				\
 	extern const uint32_t tramp_##template[];	\
 	extern const size_t size_tramp_##template
-
-	IMPORT(push_frame);
-	IMPORT(update_fp);
-	IMPORT(update_fp_untagged);
-	IMPORT(count_entry);
-	IMPORT(call_hook);
-	IMPORT(clear_mem_args);
-	IMPORT(clear_ret_args_indirect);
-	IMPORT(clear_ret_args);
-	IMPORT(invoke);
-	IMPORT(count_return);
-	IMPORT(pop_frame);
-
-	size_t size = 0;
-	char *buf = *entry;
-	size_t hook_off, count_off;
-	size_t header_off, target_off, landing_off, unused_regs;
-	compart_id_t callee;
-	bool count = ld_c18n_switch_count != NULL;
-	bool hook = ld_c18n_utrace != NULL ||
-	    ld_c18n_overhead != NULL;
 
 #define	COPY_VALUE(val)	({				\
 	size_t _old_size = size;			\
@@ -83,16 +59,16 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		memcpy(buf + size, tramp_##template,	\
 		    size_tramp_##template);		\
 		size += size_tramp_##template;		\
-	} while(0)
+	} while (0)
 
-#define	PATCH_INS(offset)	((uint32_t *)(buf + (offset)))		\
+#define	PATCH_INS(offset)	((uint32_t *)(buf + (offset)))
 
 #define	PATCH_OFF(tramp, name)	({					\
 		extern const int32_t patch_tramp_##tramp##_##name;	\
 		size + patch_tramp_##tramp##_##name;			\
 	})
 
-#define PATCH_MOV(tramp, name, value)					\
+#define	PATCH_MOV(tramp, name, value)					\
 	do {								\
 		uint32_t _value = (value);				\
 		_value = ((_value & 0xffff) << 5);			\
@@ -113,7 +89,7 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		_value =						\
 		    (roundup2(_value, sizeof(void *)) & 0x1ffff0) << 1;	\
 		*PATCH_INS(_offset) |= _value;				\
-	} while(0)
+	} while (0)
 
 #define	PATCH_ADR(offset, target)					\
 	do {								\
@@ -125,29 +101,46 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		*PATCH_INS(_offset) |= _value;				\
 	} while (0)
 
+struct tramp_code
+tramp_emit_code(char *buf, const struct tramp_header *header,
+    struct func_sig sig)
+{
+	IMPORT(push_frame);
+	IMPORT(update_fp);
+	IMPORT(update_fp_untagged);
+	IMPORT(count_entry);
+	IMPORT(call_hook);
+	IMPORT(clear_mem_args);
+	IMPORT(clear_ret_args_indirect);
+	IMPORT(clear_ret_args);
+	IMPORT(invoke);
+	IMPORT(count_return);
+	IMPORT(pop_frame);
+
+	size_t size = 0;
+	size_t pre_len, code_off;
+	size_t hook_off, count_off;
+	size_t header_off, target_off, landing_off, unused_regs;
+	bool count = ld_c18n_switch_count != NULL;
+	bool hook = ld_c18n_utrace != NULL ||
+	    ld_c18n_overhead != NULL;
+
 	if (hook)
 		hook_off = COPY_VALUE(&tramp_hook);
 
 	if (count)
 		count_off = COPY_VALUE(&c18n_stats->rcs_switch);
 
-	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
-	*(struct tramp_header *)(buf + size) = (struct tramp_header) {
-		.target = data->target,
-		.symnum = data->def == NULL ?
-		    0 : data->def - data->defobj->symtab,
-		.sig_decompressed = func_sig_decompress(data->sig),
-		.callee = cid_to_index(callee)
-	};
+	pre_len = size;
 	header_off = size;
 	target_off = size + offsetof(struct tramp_header, target);
-	*entry = buf + size;
 	size += offsetof(struct tramp_header, entry);
+	code_off = size;
 
 	COPY(push_frame);
-	PATCH_MOV(push_frame, cid_fast, cid_to_index(callee).val);
+	PATCH_MOV(push_frame, cid_fast, header->callee.val);
 	PATCH_LDR_IMM(push_frame, target_fast, target_off);
-	PATCH_MOV(push_frame, cid, cid_to_index(callee).val);
+	PATCH_MOV(push_frame, cid, header->callee.val);
 	landing_off = PATCH_OFF(push_frame, landing);
 	/*
 	 * The trampoline computes the number of return value registers and
@@ -167,7 +160,7 @@ tramp_compile(char **entry, const struct tramp_data *data)
 	 * [51:48] of the mask.
 	 */
 	PATCH_UBFM(push_frame, n_rets,
-	    51 - (data->sig.valid ? data->sig.ret_args : 0));
+	    51 - (sig.valid ? sig.ret_args : 0));
 	PATCH_LDR_IMM(push_frame, target, target_off);
 
 	if (ld_c18n_unwind != NULL)
@@ -187,15 +180,15 @@ tramp_compile(char **entry, const struct tramp_data *data)
 		PATCH_ADR(PATCH_OFF(call_hook, header), header_off);
 	}
 
-	if (data->sig.valid) {
-		if (!data->sig.mem_args)
+	if (sig.valid) {
+		if (!sig.mem_args)
 			COPY(clear_mem_args);
 
-		if (data->sig.ret_args != INDIRECT)
+		if (sig.ret_args != INDIRECT)
 			COPY(clear_ret_args_indirect);
 
 		unused_regs = sizeof(*tramp_clear_ret_args) *
-		    (8 - data->sig.reg_args);
+		    (8 - sig.reg_args);
 
 		memcpy(buf + size, tramp_clear_ret_args, unused_regs);
 		size += unused_regs;
@@ -219,5 +212,8 @@ tramp_compile(char **entry, const struct tramp_data *data)
 
 	COPY(pop_frame);
 
-	return (size);
+	return ((struct tramp_code) {
+		.pre_len = pre_len,
+		.code_len = size - code_off
+	});
 }

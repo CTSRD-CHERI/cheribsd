@@ -28,6 +28,8 @@
 #ifndef RTLD_C18N_H
 #define RTLD_C18N_H
 
+#include <sys/param.h>
+
 #include <machine/c18n.h>
 
 #include <stdint.h>
@@ -256,8 +258,14 @@ struct tramp_header {
 	stk_table_index callee;
 	uint16_t zeros;
 	uint16_t sig_decompressed;
+	uint16_t stub_off;
 	Elf32_Word symnum;
 	_Alignas(INST_ALIGN) uint8_t entry[];
+};
+
+struct tramp_code {
+	size_t pre_len;
+	size_t code_len;
 };
 
 /*
@@ -265,7 +273,8 @@ struct tramp_header {
  */
 void tramp_hook(void);
 
-size_t tramp_compile(char **, const struct tramp_data *);
+struct tramp_code tramp_emit_code(char *, const struct tramp_header *,
+    struct func_sig);
 
 void *tramp_intern(const Plt_Entry *, compart_id_t, const struct tramp_data *);
 struct tramp_header *tramp_get_header(const void *);

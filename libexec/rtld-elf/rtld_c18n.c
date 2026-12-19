@@ -1189,26 +1189,107 @@ dl_c18n_pop_trusted_stack(struct dl_c18n_compart_state *state, void *tfs)
 struct tramp_pg {
 	LIST_ENTRY(tramp_pg) link;
 	struct tramp_pg *obj_next;
-	size_t size;
-	size_t capacity;
-	_Alignas(_Alignof(void *)) char trampolines[];
+	size_t base;	/* Start offset of allocatable slots in trampolines[] */
+	size_t used;	/* Linear: bytes from base; blocked: slots allocated */
+	_Alignas(CACHE_LINE_SIZE) char trampolines[];
+};
+
+struct tramp_slot {
+	char *pre;
+	struct tramp_header *header;
+	uint8_t *code;
+};
+
+struct tramp_pg_ops {
+	size_t slow_offset;
+	void (*init)(struct tramp_pg *);
+	bool (*alloc)(struct tramp_pg *, size_t, size_t, struct tramp_slot *);
+	struct tramp_header *(*reflect)(struct tramp_pg *, const void *);
 };
 
 static LIST_HEAD(, tramp_pg) tramp_pgs = LIST_HEAD_INITIALIZER(tramp_pgs);
 static struct tramp_pg *tramp_pgs_global;
 static size_t tramp_pg_size;
+static const struct tramp_pg_ops *tramp_ops;
+
+static inline size_t
+tramp_pg_capacity(void)
+{
+	return (tramp_pg_size - offsetof(struct tramp_pg, trampolines));
+}
+
+static bool
+tramp_pg_linear_alloc(struct tramp_pg *pg, size_t pre_len, size_t code_len,
+    struct tramp_slot *slot)
+{
+	struct tramp_header *header;
+	char *base, *tramp;
+	size_t len, used;
+
+	if (pg == NULL)
+		return (false);
+	len = pre_len + offsetof(struct tramp_header, entry) + code_len;
+	base = pg->trampolines + pg->base;
+	tramp = roundup2(base + pg->used, _Alignof(struct tramp_header));
+	used = tramp + len - base;
+	if (pg->base + used > tramp_pg_capacity())
+		return (false);
+	pg->used = used;
+
+	tramp = cheri_bounds_set_exact(tramp, len);
+	assert(cheri_tag_get(tramp));
+
+	header = (struct tramp_header *)(tramp + pre_len);
+	*slot = (struct tramp_slot) {
+		.pre = tramp,
+		.header = header,
+		.code = header->entry
+	};
+	return (true);
+}
+
+static struct tramp_header *
+tramp_pg_linear_reflect(struct tramp_pg *pg, const void *p)
+{
+	struct tramp_header *ret;
+
+	if ((uintptr_t)p < (uintptr_t)pg->trampolines + pg->base +
+	    offsetof(struct tramp_header, entry))
+		return (NULL);
+	ret = __containerof(__DECONST(void *, p), struct tramp_header, entry);
+	/*
+	 * INVARIANT: The rederived pointer never points to before the actual
+	 * trampoline header.
+	 */
+	if (__is_aligned(ret, _Alignof(typeof(*ret))) &&
+	    cheri_tag_get(atomic_load_explicit(&ret->target,
+	    memory_order_relaxed)))
+		/*
+		 * If the rederived pointer is correctly aligned and the
+		 * `target` field is tagged, then it must point to the actual
+		 * trampoline header.
+		 */
+		return (ret);
+	return (NULL);
+}
+
+static struct tramp_pg_ops tramp_pg_ops_linear = {
+	.alloc = tramp_pg_linear_alloc,
+	.reflect = tramp_pg_linear_reflect,
+};
 
 static struct tramp_pg *
 tramp_pg_new(struct tramp_pg **head)
 {
-	size_t capacity = tramp_pg_size;
 	struct tramp_pg *pg;
 
-	pg = c18n_mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
+	pg = c18n_mmap(NULL, tramp_pg_size, PROT_READ | PROT_WRITE | PROT_EXEC,
 	    MAP_ANON | MAP_ALIGNED_SUPER, -1, 0);
-	(void)msetname(pg, capacity, "rtld:c18n:tramp");
-	pg->size = 0;
-	pg->capacity = capacity - offsetof(typeof(*pg), trampolines);
+	(void)msetname(pg, tramp_pg_size, "rtld:c18n:tramp");
+	pg->base = 0;
+	pg->used = 0;
+	if (tramp_ops->init != NULL)
+		tramp_ops->init(pg);
 	pg->obj_next = *head;
 	*head = pg;
 	LIST_INSERT_HEAD(&tramp_pgs, pg, link);
@@ -1217,27 +1298,6 @@ tramp_pg_new(struct tramp_pg **head)
 	    memory_order_relaxed);
 
 	return (pg);
-}
-
-static void *
-tramp_pg_push(struct tramp_pg *pg, size_t len)
-{
-	char *tramp;
-	size_t size;
-
-	if (pg == NULL)
-		return (NULL);
-	tramp = roundup2(pg->trampolines + pg->size,
-	    _Alignof(struct tramp_header));
-	size = tramp + len - pg->trampolines;
-	if (size > pg->capacity)
-		return (NULL);
-	pg->size = size;
-
-	tramp = cheri_bounds_set_exact(tramp, len);
-	assert(cheri_tag_get(tramp));
-
-	return (tramp);
 }
 
 struct tramp_node {
@@ -1421,24 +1481,28 @@ tramp_hook_impl(int event, const struct tramp_header *hdr,
 }
 
 static struct tramp_header *
-tramp_pgs_alloc(Obj_Entry *obj, const char buf[], const char *bufp, size_t len)
+tramp_pgs_alloc(Obj_Entry *obj, const struct tramp_header *header,
+    const char buf[], struct tramp_code code)
 {
-	char *tramp;
 	struct tramp_pg **head, *pg;
-	struct tramp_header *header;
+	struct tramp_slot slot;
 
 	head = obj->dlopened && !obj->z_nodelete ?
 	    &obj->c18n_tramp_pages : &tramp_pgs_global;
 	pg = *head;
-	tramp = tramp_pg_push(pg, len);
-	if (tramp == NULL) {
+	if (!tramp_ops->alloc(pg, code.pre_len, code.code_len, &slot)) {
 		pg = tramp_pg_new(head);
-		tramp = tramp_pg_push(pg, len);
+		if (!tramp_ops->alloc(pg, code.pre_len, code.code_len, &slot))
+			rtld_fatal("c18n: Failed to allocate trampoline slot");
 	}
-	assert(cheri_tag_get(tramp));
 
-	memcpy(tramp, buf, len);
-	header = (struct tramp_header *)(tramp + (bufp - buf));
+	if (code.pre_len > 0)
+		memcpy(slot.pre, buf, code.pre_len);
+	*slot.header = *header;
+	slot.header->stub_off = (ptraddr_t)slot.code - (ptraddr_t)slot.header;
+	memcpy(slot.code,
+	    buf + code.pre_len + offsetof(struct tramp_header, entry),
+	    code.code_len);
 
 	/*
 	 * Ensure i- and d-cache coherency after writing executable code. The
@@ -1446,9 +1510,10 @@ tramp_pgs_alloc(Obj_Entry *obj, const char buf[], const char *bufp, size_t len)
 	 * addresses. Derive the start address from pg so that it has
 	 * sufficiently large bounds to contain these rounded addresses.
 	 */
-	__clear_cache(cheri_address_copy(pg, header->entry), tramp + len);
+	__clear_cache(cheri_address_copy(pg, slot.code),
+	    slot.code + code.code_len);
 
-	return (header);
+	return (slot.header);
 }
 
 static void
@@ -1501,28 +1566,37 @@ tramp_check_found(struct tramp_header *found, const Obj_Entry *reqobj,
 static struct tramp_header *
 tramp_create(const struct tramp_data *data)
 {
-	struct tramp_data newdata = *data;
+	struct tramp_header header;
+	struct tramp_code code;
+	struct func_sig sig = data->sig;
+	compart_id_t callee;
 	/* A capability-aligned buffer large enough to hold a trampoline */
 	_Alignas(_Alignof(struct tramp_header)) char buf[C18N_MAX_TRAMP_SIZE];
-	char *bufp = buf;
-	size_t len;
 
-	if (!newdata.sig.valid && newdata.def != NULL)
-		newdata.sig = sigtab_get(newdata.defobj,
-		    newdata.def - newdata.defobj->symtab);
+	if (!sig.valid && data->def != NULL)
+		sig = sigtab_get(data->defobj,
+		    data->def - data->defobj->symtab);
 
-	len = tramp_compile(&bufp, &newdata);
-	return (tramp_pgs_alloc(__DECONST(Obj_Entry *, data->defobj), buf, bufp,
-	    len));
+	callee = compart_id_for_address(data->defobj, (ptraddr_t)data->target);
+	header = (struct tramp_header) {
+		.target = data->target,
+		.symnum = data->def == NULL ?
+		    0 : data->def - data->defobj->symtab,
+		.sig_decompressed = func_sig_decompress(sig),
+		.callee = cid_to_index(callee)
+	};
+	code = tramp_emit_code(buf, &header, sig);
+	return (tramp_pgs_alloc(__DECONST(Obj_Entry *, data->defobj), &header,
+	    buf, code));
 }
 
 static void *
 tramp_make_entry(struct tramp_header *header, bool slow)
 {
-	uint8_t *entry = header->entry;
+	uint8_t *entry = (uint8_t *)header + header->stub_off;
 
 	if (ld_c18n_no_fast_path != NULL || slow)
-		entry += c18n_tramp_entry_slow_offset;
+		entry += tramp_ops->slow_offset;
 	entry = cheri_perms_clear(entry, FUNC_PTR_REMOVE_PERMS);
 #ifndef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	entry = cheri_capmode(entry);
@@ -1641,8 +1715,9 @@ sigtab_get(const Obj_Entry *obj, unsigned long symnum)
 struct tramp_header *
 tramp_get_header(const void *data)
 {
-	struct tramp_header *header = NULL, *ret;
+	struct tramp_header *header = NULL;
 	struct tramp_pg *page;
+	const void *p;
 	RtldLockState lockstate;
 
 	if (!cheri_tag_get(data) || !cheri_is_sealed(data) ||
@@ -1662,32 +1737,18 @@ tramp_get_header(const void *data)
 	 *
 	 * When the fast path is enabled, the function pointer entry point is
 	 * the first instruction of the trampoline. Otherwise, the function
-	 * pointer entry point is `c18n_tramp_entry_slow_offset` bytes after
-	 * the first instruction of the trampoline, and the fast path is never
-	 * exposed. The return entry point is after either function pointer
-	 * entry point.
+	 * pointer entry point is `tramp_ops->slow_offset` bytes after the first
+	 * instruction of the trampoline, and the fast path is never exposed.
+	 * The return entry point is after either function pointer entry point.
 	 */
 	if (ld_c18n_no_fast_path != NULL)
-		data = (const char *)data - c18n_tramp_entry_slow_offset;
-	data = __containerof(data, struct tramp_header, entry);
+		data = (const char *)data - tramp_ops->slow_offset;
 	rlock_acquire(rtld_tramp_lock, &lockstate);
 	LIST_FOREACH(page, &tramp_pgs, link) {
-		ret = cheri_cap_build(page, (uintptr_t)data);
-		if (!cheri_tag_get(ret))
+		p = cheri_cap_build(page, (uintptr_t)data);
+		if (!cheri_tag_get(p))
 			continue;
-		/*
-		 * INVARIANT: The rederived pointer never points to before the
-		 * actual trampoline header.
-		 */
-		if (__is_aligned(ret, _Alignof(typeof(*ret))) &&
-		    cheri_tag_get(atomic_load_explicit(&ret->target,
-		    memory_order_relaxed)))
-			/*
-			 * If the rederived pointer is correctly aligned and
-			 * the `target` field is tagged, then it must point to
-			 * the actual trampoline header.
-			 */
-			header = ret;
+		header = tramp_ops->reflect(page, p);
 		break;
 	}
 	lock_release(rtld_tramp_lock, &lockstate);
@@ -1843,6 +1904,8 @@ c18n_init2(Obj_Entry *obj_rtld)
 		}
 	}
 	assert(tramp_pg_size > 0);
+	tramp_pg_ops_linear.slow_offset = c18n_tramp_entry_slow_offset;
+	tramp_ops = &tramp_pg_ops_linear;
 
 	/*
 	 * Turn function pointers to be inserted into objects' GOTs into
