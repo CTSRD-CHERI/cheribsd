@@ -532,7 +532,8 @@ static void
 mrs_utrace_log(int event, void *p, size_t s, size_t n, void *r)
 {
 	struct utrace_mrs ut;
-	static const char mrs_utrace_sig[MRS_UTRACE_SIG_SZ] = MRS_UTRACE_SIG;
+	static const char mrs_utrace_sig[MRS_UTRACE_SIG_SZ] __nonstring =
+	    MRS_UTRACE_SIG;
 
 	memcpy(ut.sig, mrs_utrace_sig, sizeof(ut.sig));
 	ut.event = event;

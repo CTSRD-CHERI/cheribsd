@@ -291,7 +291,8 @@ sysdecode_utrace(FILE *fp, void *p, size_t len)
 	static const char rtld_utrace_sig[RTLD_UTRACE_SIG_SZ] __nonstring =
 	    RTLD_UTRACE_SIG;
 #ifdef __CHERI_PURE_CAPABILITY__
-	static const char mrs_utrace_sig[MRS_UTRACE_SIG_SZ] = MRS_UTRACE_SIG;
+	static const char mrs_utrace_sig[MRS_UTRACE_SIG_SZ] __nonstring =
+	    MRS_UTRACE_SIG;
 	static const char c18n_utrace_sig[C18N_UTRACE_SIG_SZ] __nonstring =
 	    C18N_UTRACE_SIG;
 
