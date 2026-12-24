@@ -25,18 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-/*
- * CHERI CHANGES START
- * {
- *   "updated": 20221129,
- *   "target_type": "lib",
- *   "changes": [
- *     "support"
- *   ],
- *   "change_comment": "printf"
- * }
- * CHERI CHANGES END
- */
 
 #include <stdarg.h>
 #include <string.h>
@@ -61,7 +49,7 @@ static void	pstr(int fd, const char *s);
  *	%p	-> unsigned int (base 16)
  */
 void
-_thread_fdprintf(int fd, const char *fmt, ...)
+_thread_printf(int fd, const char *fmt, ...)
 {
 	va_list	ap;
 
@@ -71,23 +59,19 @@ _thread_fdprintf(int fd, const char *fmt, ...)
 }
 
 void
-_thread_vfdprintf(int fd, const char *fmt, va_list ap)
+_thread_vprintf(int fd, const char *fmt, va_list ap)
 {
 	static const char digits[16] __nonstring = "0123456789abcdef";
-	/* XXX_AR: we should print capabilities not ptraddr_t -> increase size */
-	char buf[40];
+	char buf[20];
 	char *s;
-	uint64_t r, u;
+	unsigned long r, u;
 	int c;
-	int64_t d;
+	long d;
 	int islong, isalt;
-	int isptr;
-	void* pointer;
 
 	while ((c = *fmt++)) {
 		isalt = 0;
 		islong = 0;
-		isptr = 0;
 		if (c == '%') {
 next:			c = *fmt++;
 			if (c == '\0')
@@ -106,34 +90,30 @@ next:			c = *fmt++;
 				islong = 1;
 				goto next;
 			case 'p':
-				isptr = 1;
+				pstr(fd, "0x");
 				islong = 1;
 				/* FALLTHROUGH */
 			case 'd':
 			case 'u':
 			case 'x':
-				if ((c == 'x' && isalt) || isptr)
+				if (c == 'x' && isalt)
 					pstr(fd, "0x");
 				r = ((c == 'u') || (c == 'd')) ? 10 : 16;
 				if (c == 'd') {
 					if (islong)
-						d = va_arg(ap, int64_t);
+						d = va_arg(ap, unsigned long);
 					else
-						d = va_arg(ap, int);
+						d = va_arg(ap, unsigned);
 					if (d < 0) {
 						pchar(fd, '-');
-						u = (uint64_t)(d * -1);
+						u = (unsigned long)(d * -1);
 					} else
-						u = (uint64_t)d;
+						u = (unsigned long)d;
 				} else {
-					if (isptr) {
-						pointer = va_arg(ap, void*);
-						u = (ptraddr_t)pointer;
-					} else if (islong) {
-						u = va_arg(ap, uint64_t);
-					} else {
+					if (islong)
+						u = va_arg(ap, unsigned long);
+					else
 						u = va_arg(ap, unsigned);
-					}
 				}
 				s = buf;
 				do {
@@ -167,5 +147,3 @@ pstr(int fd, const char *s)
 
 	__sys_write(fd, s, strlen(s));
 }
-
-#error "Should no longer be used"
