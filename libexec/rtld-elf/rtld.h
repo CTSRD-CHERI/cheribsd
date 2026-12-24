@@ -641,7 +641,8 @@ __END_DECLS
 #else
 #define make_rtld_function_pointer(target_func)	(&target_func)
 #endif
-#endif
+#endif /* make_rtld_function_pointer (*/
+
 #ifndef make_rtld_local_function_pointer
 #define make_rtld_local_function_pointer(target_func)	(&target_func)
 #endif
