@@ -305,20 +305,16 @@ thread_start(struct pthread *curthread)
 	sigset_t set;
 	bool restore_sigmask;
 
+	restore_sigmask = curthread->attr.suspend == THR_CREATE_SUSPENDED;
 #ifdef CHERI_LIB_C18N
-	if (_rtld_c18n_is_enabled()) {
-		/*
-		 * At this point, curthread->tcb contains a fake wrapper TCB
-		 * created by RTLD when the thread was created. The real TCB has
-		 * now been installed by RTLD upon thread start, and the struct
-		 * member should be set to it.
-		 */
-		curthread->tcb = _tcb_get();
+	/*
+	 * With c18n, even a thread created without THR_CREATE_SUSPENDED
+	 * inherits a temporary signal mask while RTLD installs its compartment
+	 * stacks. Restore the mask saved by the creating thread.
+	 */
+	if (_rtld_c18n_is_enabled())
 		restore_sigmask = true;
-	} else
 #endif
-		restore_sigmask =
-		    curthread->attr.suspend == THR_CREATE_SUSPENDED;
 
 	if (restore_sigmask)
 		set = curthread->sigmask;
