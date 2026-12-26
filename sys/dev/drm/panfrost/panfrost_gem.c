@@ -577,29 +577,29 @@ panfrost_alloc_pages_iommu(struct panfrost_gem_object *bo)
 	vm_memattr_t memattr;
 	int alignment;
 	vm_pointer_t va;
-	int pflags;
 	vm_page_t m;
 	int tries;
-	int i;
+	int err, i;
 
 	alignment = PAGE_SIZE;
 	low = 0;
 	high = -1UL;
 	boundary = 0;
-	pflags = VM_ALLOC_NORMAL | VM_ALLOC_NOBUSY | VM_ALLOC_WIRED |
-	    VM_ALLOC_ZERO;
 	memattr = VM_MEMATTR_WRITE_COMBINING;
 
 	for (i = 0; i < bo->npages; i++) {
 		tries = 0;
 retry:
-		m = vm_page_alloc_noobj_contig(pflags, 1, low, high,
-		    alignment, boundary, memattr);
+		m = vm_page_alloc_noobj_contig(VM_ALLOC_WIRED | VM_ALLOC_ZERO,
+		    1, low, high, alignment, boundary, memattr);
 		if (m == NULL) {
 			if (tries < 3) {
-				if (!vm_page_reclaim_contig(pflags, 1, low,
-				    high, alignment, boundary))
+				err = vm_page_reclaim_contig(0, 1, low, high,
+				    alignment, boundary);
+				if (err == ENOMEM)
 					vm_wait(NULL);
+				else if (err != 0)
+					return (ENOMEM);
 				tries++;
 				goto retry;
 			}
@@ -622,28 +622,28 @@ panfrost_alloc_pages_contig(struct panfrost_gem_object *bo)
 	vm_memattr_t memattr;
 	int alignment;
 	vm_pointer_t va;
-	int pflags;
 	vm_page_t m;
 	int tries;
-	int i;
+	int err, i;
 
 	alignment = PAGE_SIZE;
 	low = 0;
 	high = -1UL;
 	boundary = 0;
-	pflags = VM_ALLOC_NORMAL | VM_ALLOC_NOBUSY | VM_ALLOC_WIRED |
-	    VM_ALLOC_ZERO;
 	memattr = VM_MEMATTR_WRITE_COMBINING;
 
 	tries = 0;
 retry:
-	m = vm_page_alloc_noobj_contig(pflags, bo->npages, low, high,
-	    alignment, boundary, memattr);
+	m = vm_page_alloc_noobj_contig(VM_ALLOC_WIRED | VM_ALLOC_ZERO,
+	    bo->npages, low, high, alignment, boundary, memattr);
 	if (m == NULL) {
 		if (tries < 3) {
-			if (!vm_page_reclaim_contig(pflags, bo->npages, low,
-			    high, alignment, boundary))
+			err = vm_page_reclaim_contig(0, bo->npages, low,
+			    high, alignment, boundary);
+			if (err == ENOMEM)
 				vm_wait(NULL);
+			else if (err != 0)
+				return (ENOMEM);
 			tries++;
 			goto retry;
 		}
