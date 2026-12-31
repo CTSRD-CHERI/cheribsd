@@ -56,3 +56,5 @@ export to [TCB]
 	_rtld_sighandler
 	_rtld_siginvoke
 	_rtld_sigaction
+	_rtld_tls_get_block
+	__tls_get_addr

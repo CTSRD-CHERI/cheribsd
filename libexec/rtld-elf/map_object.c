@@ -602,7 +602,7 @@ obj_free(Obj_Entry *obj)
 #ifdef __CHERI_PURE_CAPABILITY__
 #ifdef CHERI_LIB_C18N
 	if (obj->comparts)
-		free(obj->comparts);
+		c18n_free(obj->comparts);
 #endif
 	if (obj->pcc_caps)
 		free(obj->pcc_caps);

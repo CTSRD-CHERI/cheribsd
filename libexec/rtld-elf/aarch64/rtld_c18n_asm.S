@@ -41,21 +41,23 @@
  */
 ENTRY(_rtld_sighandler)
 	/*
-	 * Get the interrupted compartment's current stack top.
+	 * Get the interrupted compartment's current stack top and TCB.
 	 */
 	get_untrusted_stk	c3
+	get_tcb			c4
 	/*
 	 * The function is executing on an unknown untrusted stack. Switch to
-	 * RTLD's stack.
+	 * RTLD's stack and TCB.
 	 */
-	get_rtld_stk		c4
+	get_rtld_stk_tcb	c5, c6
 #ifdef __ARM_MORELLO_PURECAP_BENCHMARK_ABI
 	/*
 	 * Allocate a sigframe on RTLD's stack.
 	 */
-	sub	c4, c4, #SIG_FRAME_SIZE
+	sub	c5, c5, #SIG_FRAME_SIZE
 #endif
-	set_untrusted_stk	c4
+	set_untrusted_stk	c5
+	set_tcb			c6
 	b	_rtld_sighandler_impl
 END(_rtld_sighandler)
 
@@ -116,26 +118,29 @@ ENTRY(create_untrusted_stk)
 
 	/*
 	 * The execution stack is still the caller's stack. Switch to RTLD's
-	 * stack.
+	 * stack and TCB.
 	 */
-	get_rtld_stk		c10
+	get_rtld_stk_tcb	c10, c11
 	set_untrusted_stk	c10
+	set_tcb			c11
 
 	save_arguments
 
 	mov	w0, w13
 	bl	resolve_untrusted_stk_impl
 	mov	c10, c0
+	mov	c11, c1
 
 	restore_arguments
 
 	set_untrusted_stk	c10
+	set_tcb			c11
 
 	/*
 	 * Clear temporary registers, except:
 	 * c10: Callee's stack
+	 * c11: Callee's TCB
 	 */
-	mov	x11, xzr
 	mov	x12, xzr
 	mov	x13, xzr
 	mov	x14, xzr
@@ -281,15 +286,15 @@ TRAMP(tramp_push_frame)
 	 */
 	ldr	c16, [STACK_TABLE_C, w12, uxtw #0]
 	/*
-	 * Get the caller's current stack top and rederive it from the old stack
-	 * top to inductively guarantee that the stack has not been swapped.
+	 * Get the caller's current stack top.
 	 */
 	get_untrusted_stk	c15
-	scvalue	c15, c16, x15
 	/*
-	 * Store the caller's current stack top in the stack lookup table.
+	 * Store the caller's current stack top in the stack lookup table and
+	 * save the current and old stack tops in the trusted frame.
 	 */
 	str	c15, [STACK_TABLE_C, w12, uxtw #0]
+	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
 	/*
 	 * Get the length of the stack lookup table.
 	 */
@@ -299,16 +304,17 @@ TRAMP(tramp_push_frame)
 	/*
 	 * Use subs instead of cmp to clear a capability tag.
 	 */
-	subs	x19, x14, x13
+	subs	x16, x14, x13
 	/*
 	 * If the stack lookup table index is out-of-bounds, set it to zero.
 	 */
 	csel	w20, w13, wzr, hi
 	/*
-	 * Load the callee's stack if the stack lookup table index is within
-	 * bounds. Otherwise the resolver will be loaded.
+	 * Load the callee's stack and TCB if the stack lookup table index is
+	 * within bounds. Otherwise the resolver will be loaded.
 	 */
-	ldr	c17, [STACK_TABLE_C, w20, uxtw #0]
+	add	STACK_TABLE_C, STACK_TABLE_C, x20
+	ldp	c17, c19, [STACK_TABLE_C]
 	/*
 	 * The tag of the return capability is set iff the condition flag is cs.
 	 */
@@ -351,20 +357,11 @@ TRAMP(tramp_push_frame)
 	 */
 8:	ldr	c26, #0			/* To be patched at runtime */
 
-	/*
-	 * Save the caller's current stack top and old stack top.
-	 */
-	stp	c15, c16, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + TRUSTED_FRAME_SP_OSP)]
-	/*
-	 * Get the permissions of the loaded value.
-	 */
-	gcperm	x16, c17
-
 	stp	c27, c28, [TRUSTED_STACK_C, #(-CAP_WIDTH * TRUSTED_FRAME_SIZE + CAP_WIDTH * 10)]
 	/*
 	 * The resolver is loaded iff the condition flag is ne.
 	 */
-	ands	x27, x16, #(1 << 15)
+	ands	x27, x19, #1
 	/*
 	 * If the resolver is loaded, keep the stack unchanged. Otherwise,
 	 * install the callee's stack.
@@ -417,6 +414,10 @@ TRAMP(tramp_push_frame)
 	 * trusted frame would be inconsistent with the untrusted stack.
 	 */
 	set_untrusted_stk	c15
+	/*
+	 * Install the TCB.
+	 */
+	set_tcb	c19
 TRAMPEND(tramp_push_frame)
 
 PATCH_POINT(tramp_push_frame, cid_fast, 1b)
@@ -555,12 +556,20 @@ TRAMP(tramp_pop_frame)
 	/*
 	 * Store the caller's old stack top in the stack lookup table.
 	 */
-	str	c12, [STACK_TABLE_C, w10, uxtw #0]
+	mov	w13, w10
+	add	STACK_TABLE_C, STACK_TABLE_C, x13
+	str	c12, [STACK_TABLE_C]
+
+	/*
+	 * Install the caller's TCB.
+	 */
+	ldr	c14, [STACK_TABLE_C, #CAP_WIDTH]
+	set_tcb	c14
 
 	/*
 	 * Extract the number of return value registers.
 	 */
-	ubfx	x13, x10, #50, #2
+	ubfx	x15, x10, #50, #2
 	/*
 	 * Clear unused return value registers. The registers to clear are
 	 * encoded as follows:
@@ -571,7 +580,7 @@ TRAMP(tramp_pop_frame)
 	 *
 	 * Use subs instead of cmp to clear a capability tag.
 	 */
-	subs	w14, w13, #0b01
+	subs	w16, w15, #0b01
 	csel	c0, czr, c0, lo
 	csel	c1, czr, c1, ls
 
@@ -586,8 +595,6 @@ TRAMP(tramp_pop_frame)
 	mov	x7, xzr
 	mov	x8, xzr
 	mov	x9, xzr
-	mov	x15, xzr
-	mov	x16, xzr
 	mov	x17, xzr
 	mov	x18, xzr
 
