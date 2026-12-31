@@ -31,6 +31,9 @@ options		CHERI_CAPREVOKE_STATS
 options		CHERI_CAPREVOKE_FAST_COPYIN
 options		CHERI_CAPREVOKE_CLEARTAGS
 
+# Required to support 26.07 userspace
+options 	CHERI_INSECURE_USERSPACE_ROOT_CAPS
+
 # Needs porting to use USER_PTR
 nooptions 	COMPAT_FREEBSD32
 
