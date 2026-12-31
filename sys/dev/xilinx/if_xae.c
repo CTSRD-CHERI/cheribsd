@@ -42,12 +42,12 @@
 #include <sys/rman.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
-#include <sys/vmem.h>
+
+#include <machine/atomic.h>
 
 #include <vm/vm.h>
-#include <vm/vm_page.h>
-
-#include <vm/vm.h>
+#include <vm/vm_extern.h>
+#include <vm/pmap.h>
 #include <vm/vm_page.h>
 
 #include <net/bpf.h>
@@ -112,6 +112,9 @@
 #define	 SGMIICTL1_SGMII_6W		(1 << 14) /* no idea what it is */
 
 #define	AXI_DESC_RING_ALIGN		64
+#define	XAE_POOL_TX_OFFSET		(TX_DESC_SIZE + RX_DESC_SIZE)
+#define	XAE_POOL_RX_OFFSET		(XAE_POOL_TX_OFFSET + TX_DESC_COUNT * MCLBYTES)
+#define	XAE_POOL_SIZE			round_page(XAE_POOL_RX_OFFSET + RX_DESC_COUNT * MCLBYTES)
 
 /*
  * Driver data and defines.
@@ -175,6 +178,22 @@ xae_setup_txdesc(struct xae_softc *sc, int idx, bus_addr_t paddr,
 	return (nidx);
 }
 
+/*
+ * The reserved pool has an uncached CPU mapping, so it needs ordering
+ * barriers in place of cache maintenance.
+ */
+static void
+xae_sync_desc(struct xae_softc *sc, bus_dma_tag_t tag, bus_dmamap_t map,
+    bus_dmasync_op_t op)
+{
+	if (sc->pool_va != 0) {
+#if defined(__riscv)
+		mb();
+#endif
+	} else
+		bus_dmamap_sync(tag, map, op);
+}
+
 static int
 xae_setup_txbuf(struct xae_softc *sc, int idx, struct mbuf **mp)
 {
@@ -184,6 +203,18 @@ xae_setup_txbuf(struct xae_softc *sc, int idx, struct mbuf **mp)
 	int nsegs;
 
 	dprintf("%s\n", __func__);
+
+	if (sc->pool_va != 0) {
+		size_t offset = XAE_POOL_TX_OFFSET + idx * MCLBYTES;
+		int len = (*mp)->m_pkthdr.len;
+
+		if (len <= 0 || len > MCLBYTES)
+			return (EMSGSIZE);
+		m_copydata(*mp, 0, len, (char *)(sc->pool_va + offset));
+		sc->txbuf_map[idx].mbuf = *mp;
+		xae_setup_txdesc(sc, idx, sc->pool_pa + offset, len);
+		return (0);
+	}
 
 	if ((m = m_defrag(*mp, M_NOWAIT)) == NULL)
 		return (ENOMEM);
@@ -208,7 +239,7 @@ static void
 xae_txstart_locked(struct xae_softc *sc)
 {
 	struct mbuf *m;
-	int enqueued;
+	int enqueued, error;
 	uint32_t addr;
 	int tmp;
 	if_t ifp;
@@ -235,7 +266,13 @@ xae_txstart_locked(struct xae_softc *sc)
 		m = if_dequeue(ifp);
 		if (m == NULL)
 			break;
-		if (xae_setup_txbuf(sc, sc->tx_idx_head, &m) != 0) {
+		error = xae_setup_txbuf(sc, sc->tx_idx_head, &m);
+		if (error == EMSGSIZE) {
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
+			m_freem(m);
+			continue;
+		}
+		if (error != 0) {
 			if_sendq_prepend(ifp, m);
 			break;
 		}
@@ -246,7 +283,7 @@ xae_txstart_locked(struct xae_softc *sc)
 	}
 
 	if (enqueued != 0) {
-		bus_dmamap_sync(sc->txdesc_tag, sc->txdesc_map,
+		xae_sync_desc(sc, sc->txdesc_tag, sc->txdesc_map,
 		    BUS_DMASYNC_PREWRITE);
 
 		addr = sc->txdesc_ring_paddr + tmp * sizeof(struct axidma_desc);
@@ -264,8 +301,8 @@ xae_txfinish_locked(struct xae_softc *sc)
 
 	XAE_ASSERT_LOCKED(sc);
 
-	bus_dmamap_sync(sc->txdesc_tag, sc->txdesc_map, BUS_DMASYNC_PREREAD);
-	bus_dmamap_sync(sc->txdesc_tag, sc->txdesc_map, BUS_DMASYNC_POSTREAD);
+	xae_sync_desc(sc, sc->txdesc_tag, sc->txdesc_map, BUS_DMASYNC_PREREAD);
+	xae_sync_desc(sc, sc->txdesc_tag, sc->txdesc_map, BUS_DMASYNC_POSTREAD);
 	retired_buffer = false;
 	while (sc->tx_idx_tail != sc->tx_idx_head) {
 		desc = &sc->txdesc_ring[sc->tx_idx_tail];
@@ -273,9 +310,11 @@ xae_txfinish_locked(struct xae_softc *sc)
 			break;
 		retired_buffer = true;
 		bmap = &sc->txbuf_map[sc->tx_idx_tail];
-		bus_dmamap_sync(sc->txbuf_tag, bmap->map,
-		    BUS_DMASYNC_POSTWRITE);
-		bus_dmamap_unload(sc->txbuf_tag, bmap->map);
+		if (sc->pool_va == 0) {
+			bus_dmamap_sync(sc->txbuf_tag, bmap->map,
+			    BUS_DMASYNC_POSTWRITE);
+			bus_dmamap_unload(sc->txbuf_tag, bmap->map);
+		}
 		m_freem(bmap->mbuf);
 		bmap->mbuf = NULL;
 		xae_setup_txdesc(sc, sc->tx_idx_tail, 0, 0);
@@ -355,6 +394,29 @@ xae_rxfinish_onebuf(struct xae_softc *sc, int len)
 
 	dprintf("%s\n", __func__);
 
+	if (sc->pool_va != 0) {
+		size_t offset = XAE_POOL_RX_OFFSET + sc->rx_idx * MCLBYTES;
+
+		m = NULL;
+		if (len >= ETHER_HDR_LEN && len <= MCLBYTES)
+			m = xae_alloc_mbufcl(sc);
+		if (m != NULL) {
+			memcpy(mtod(m, void *), (const void *)(sc->pool_va + offset),
+			    len);
+			m->m_len = m->m_pkthdr.len = len;
+			m->m_pkthdr.rcvif = sc->ifp;
+		} else {
+			if_inc_counter(sc->ifp, IFCOUNTER_IQDROPS, 1);
+		}
+		xae_setup_rxdesc(sc, sc->rx_idx, sc->pool_pa + offset);
+		if (m != NULL) {
+			XAE_UNLOCK(sc);
+			if_input(sc->ifp, m);
+			XAE_LOCK(sc);
+		}
+		return;
+	}
+
 	/*
 	 * First try to get a new mbuf to plug into this slot in the rx ring.
 	 * If that fails, drop the current packet and recycle the current
@@ -401,14 +463,16 @@ xae_rxfinish_locked(struct xae_softc *sc)
 
 	XAE_ASSERT_LOCKED(sc);
 
-	bus_dmamap_sync(sc->rxdesc_tag, sc->rxdesc_map, BUS_DMASYNC_PREREAD);
-	bus_dmamap_sync(sc->rxdesc_tag, sc->rxdesc_map, BUS_DMASYNC_POSTREAD);
+	xae_sync_desc(sc, sc->rxdesc_tag, sc->rxdesc_map, BUS_DMASYNC_PREREAD);
+	xae_sync_desc(sc, sc->rxdesc_tag, sc->rxdesc_map, BUS_DMASYNC_POSTREAD);
 	desc_completed = false;
 	for (;;) {
 		desc = &sc->rxdesc_ring[sc->rx_idx];
 		if ((desc->status & BD_STATUS_CMPLT) == 0)
 			break;
 		desc_completed = true;
+		if (sc->pool_va != 0)
+			xae_sync_desc(sc, NULL, NULL, BUS_DMASYNC_POSTREAD);
 		len = desc->status & BD_CONTROL_LEN_M;
 		xae_rxfinish_onebuf(sc, len);
 		tmp = sc->rx_idx;
@@ -416,7 +480,7 @@ xae_rxfinish_locked(struct xae_softc *sc)
 	}
 
 	if (desc_completed) {
-		bus_dmamap_sync(sc->rxdesc_tag, sc->rxdesc_map,
+		xae_sync_desc(sc, sc->rxdesc_tag, sc->rxdesc_map,
 		    BUS_DMASYNC_PREWRITE);
 
 		addr = sc->rxdesc_ring_paddr + tmp * sizeof(struct axidma_desc);
@@ -437,7 +501,8 @@ xae_intr_rx(void *arg)
 	pending = AXIDMA_RD4(sc, AXI_DMASR(AXIDMA_RX_CHAN));
 	dprintf("%s: pending %x\n", __func__, pending);
 	AXIDMA_WR4(sc, AXI_DMASR(AXIDMA_RX_CHAN), pending);
-	xae_rxfinish_locked(sc);
+	if (sc->is_attached)
+		xae_rxfinish_locked(sc);
 	XAE_UNLOCK(sc);
 }
 
@@ -453,7 +518,8 @@ xae_intr_tx(void *arg)
 	pending = AXIDMA_RD4(sc, AXI_DMASR(AXIDMA_TX_CHAN));
 	dprintf("%s: pending %x\n", __func__, pending);
 	AXIDMA_WR4(sc, AXI_DMASR(AXIDMA_TX_CHAN), pending);
-	xae_txfinish_locked(sc);
+	if (sc->is_attached)
+		xae_txfinish_locked(sc);
 	XAE_UNLOCK(sc);
 }
 
@@ -957,6 +1023,104 @@ xae_txstart(if_t ifp)
 }
 
 static int
+xae_setup_pool(struct xae_softc *sc)
+{
+#if defined(__riscv)
+	phandle_t node, pool, parent;
+	pcell_t xref, ac, scells, reg[4];
+	uint64_t base, size;
+	int idx;
+
+	node = ofw_bus_get_node(sc->dev);
+	if (OF_getencprop(node, "memory-region", &xref, sizeof(xref)) !=
+	    sizeof(xref))
+		return (EINVAL);
+	pool = OF_node_from_xref(xref);
+	if (pool <= 0 ||
+	    !ofw_bus_node_is_compatible(pool, "shared-dma-pool") ||
+	    OF_getproplen(pool, "no-map") < 0)
+		return (EINVAL);
+
+	parent = OF_parent(pool);
+	if (OF_getencprop(parent, "#address-cells", &ac, sizeof(ac)) !=
+	    sizeof(ac) ||
+	    OF_getencprop(parent, "#size-cells", &scells, sizeof(scells)) !=
+	    sizeof(scells) || (ac != 1 && ac != 2) ||
+	    (scells != 1 && scells != 2) ||
+	    OF_getproplen(pool, "reg") != (ac + scells) * sizeof(pcell_t) ||
+	    OF_getencprop(pool, "reg", reg, (ac + scells) * sizeof(pcell_t)) !=
+	    (ac + scells) * sizeof(pcell_t))
+		return (EINVAL);
+	base = reg[0];
+	if (ac == 2)
+		base = (base << 32) | reg[1];
+	size = reg[ac];
+	if (scells == 2)
+		size = (size << 32) | reg[ac + 1];
+	if ((base & PAGE_MASK) != 0 || size < XAE_POOL_SIZE ||
+	    base > BUS_SPACE_MAXADDR_32BIT - (XAE_POOL_SIZE - 1))
+		return (EINVAL);
+
+	/*
+	 * GFE assigns this no-map pool to xae. Use a single contiguous
+	 * mapping for both rings and the fixed packet buffers.
+	 */
+	sc->pool_va = kva_alloc(XAE_POOL_SIZE);
+	if (sc->pool_va == 0)
+		return (ENOMEM);
+	sc->pool_pa = base;
+	pmap_kenter_device((vm_offset_t)sc->pool_va, XAE_POOL_SIZE, base);
+	memset((void *)sc->pool_va, 0, XAE_POOL_SIZE);
+	sc->txdesc_ring = (struct axidma_desc *)sc->pool_va;
+	sc->txdesc_ring_paddr = base;
+	sc->rxdesc_ring = (struct axidma_desc *)(sc->pool_va + TX_DESC_SIZE);
+	sc->rxdesc_ring_paddr = base + TX_DESC_SIZE;
+
+	for (idx = 0; idx < TX_DESC_COUNT; idx++)
+		xae_setup_txdesc(sc, idx, 0, 0);
+	sc->txcount = 0;
+	for (idx = 0; idx < RX_DESC_COUNT; idx++)
+		xae_setup_rxdesc(sc, idx,
+		    base + XAE_POOL_RX_OFFSET + idx * MCLBYTES);
+
+	device_printf(sc->dev,
+	    "reserved DMA pool %#jx-%#jx, TX ring %#jx, RX ring %#jx, buffers %#jx\n",
+	    (uintmax_t)base, (uintmax_t)(base + XAE_POOL_SIZE - 1),
+	    (uintmax_t)sc->txdesc_ring_paddr, (uintmax_t)sc->rxdesc_ring_paddr,
+	    (uintmax_t)(base + XAE_POOL_TX_OFFSET));
+	return (0);
+#else
+	return (ENOTSUP);
+#endif
+}
+
+static int
+xae_release_pool(struct xae_softc *sc)
+{
+#if defined(__riscv)
+	if (sc->pool_va == 0)
+		return (0);
+
+	if (sc->pool_dma_started &&
+	    AXIDMA_RESET(sc->dma_dev, AXIDMA_TX_CHAN) != 0) {
+		device_printf(sc->dev, "DMA reset failed during pool teardown\n");
+		return (EBUSY);
+	}
+	if (sc->pool_rx_intr)
+		AXIDMA_TEARDOWN_CB(sc->dma_dev, AXIDMA_RX_CHAN);
+	if (sc->pool_tx_intr)
+		AXIDMA_TEARDOWN_CB(sc->dma_dev, AXIDMA_TX_CHAN);
+	for (int idx = 0; idx < TX_DESC_COUNT; idx++)
+		if (sc->txbuf_map[idx].mbuf != NULL)
+			m_freem(sc->txbuf_map[idx].mbuf);
+	pmap_kremove_device((vm_offset_t)sc->pool_va, XAE_POOL_SIZE);
+	kva_free(sc->pool_va, XAE_POOL_SIZE);
+	sc->pool_va = 0;
+#endif
+	return (0);
+}
+
+static int
 xae_setup_dma(struct xae_softc *sc)
 {
 	struct axidma_desc *desc;
@@ -965,6 +1129,17 @@ xae_setup_dma(struct xae_softc *sc)
 	struct mbuf *m;
 	int error;
 	int idx;
+
+	if (OF_getproplen(ofw_bus_get_node(sc->dev), "xlnx,vcu118") >= 0 &&
+	    OF_getproplen(ofw_bus_get_node(sc->dev), "memory-region") >= 0) {
+		error = xae_setup_pool(sc);
+		if (error != 0) {
+			device_printf(sc->dev, "unusable reserved DMA pool: %d\n",
+			    error);
+			return (error);
+		}
+		goto start;
+	}
 
 	sc->rxbuf_align = PAGE_SIZE;
 	sc->txbuf_align = PAGE_SIZE;
@@ -1036,6 +1211,8 @@ xae_setup_dma(struct xae_softc *sc)
 		}
 		xae_setup_txdesc(sc, idx, 0, 0);
 	}
+
+	sc->txcount = 0;
 
 	/*
 	* Set up RX descriptor ring, descriptors, dma maps, and mbufs.
@@ -1113,6 +1290,9 @@ xae_setup_dma(struct xae_softc *sc)
 		}
 	}
 
+start:
+	if (sc->pool_va != 0)
+		xae_sync_desc(sc, NULL, NULL, BUS_DMASYNC_PREWRITE);
 	if (AXIDMA_RESET(sc->dma_dev, AXIDMA_TX_CHAN) != 0) {
 		device_printf(sc->dev, "Could not reset TX channel.\n");
 		goto out;
@@ -1125,11 +1305,14 @@ xae_setup_dma(struct xae_softc *sc)
 		device_printf(sc->dev, "Could not setup TX intr callback.\n");
 		goto out;
 	}
+	sc->pool_tx_intr = sc->pool_va != 0;
 	if (AXIDMA_SETUP_CB(sc->dma_dev, AXIDMA_RX_CHAN, xae_intr_rx, sc)) {
 		device_printf(sc->dev, "Could not setup RX intr callback.\n");
 		goto out;
 	}
 
+	sc->pool_rx_intr = sc->pool_va != 0;
+	sc->pool_dma_started = sc->pool_va != 0;
 	dprintf("%s: tx desc base %lx\n", __func__, sc->txdesc_ring_paddr);
 	AXIDMA_WR8(sc, AXI_CURDESC(AXIDMA_TX_CHAN), sc->txdesc_ring_paddr);
 	reg = AXIDMA_RD4(sc, AXI_DMACR(AXIDMA_TX_CHAN));
@@ -1153,8 +1336,9 @@ xae_setup_dma(struct xae_softc *sc)
 	return (0);
 
 out:
-	/* TODO: release resources. */
-	return (-1);
+	xae_release_pool(sc);
+	/* TODO: release bus_dma resources on the ordinary path. */
+	return (ENXIO);
 }
 
 
@@ -1223,16 +1407,13 @@ xae_attach(device_t dev)
 
 	device_printf(sc->dev, "Identification: %x\n", XAE_RD4(sc, XAE_IDENT));
 
-	error = xae_setup_dma(sc);
-	if (error != 0)
-		return (error);
 
 	/* Enable MII clock */
 	reg = (MDIO_CLK_DIV_DEFAULT << MDIO_SETUP_CLK_DIV_S);
 	reg |= MDIO_SETUP_ENABLE;
 	XAE_WR4(sc, XAE_MDIO_SETUP, reg);
 	if (mdio_wait(sc))
-		return (ENXIO);
+		goto fail_intr;
 
 	callout_init_mtx(&sc->xae_callout, &sc->mtx, 0);
 
@@ -1251,7 +1432,7 @@ xae_attach(device_t dev)
 	if_setsendqready(ifp);
 
 	if (xae_get_phyaddr(node, &sc->phy_addr) != 0)
-		return (ENXIO);
+		goto fail_ifp;
 
 	/* Attach the mii driver. */
 	error = mii_attach(dev, &sc->miibus, ifp, xae_media_change,
@@ -1259,7 +1440,7 @@ xae_attach(device_t dev)
 	    MII_OFFSET_ANY, 0);
 	if (error != 0) {
 		device_printf(dev, "PHY attach failed\n");
-		return (ENXIO);
+		goto fail_ifp;
 	}
 
 	sc->mii_softc = device_get_softc(sc->miibus);
@@ -1268,11 +1449,26 @@ xae_attach(device_t dev)
 	if (OF_getproplen(node, "xlnx,vcu118") >= 0)
 		xae_phy_fixup(sc);
 
-	/* All ready to run, attach the ethernet interface. */
+	error = xae_setup_dma(sc);
+	if (error != 0) {
+		device_delete_child(dev, sc->miibus);
+		goto fail_ifp;
+	}
 	ether_ifattach(ifp, sc->macaddr);
+	XAE_LOCK(sc);
 	sc->is_attached = true;
+	XAE_UNLOCK(sc);
 
 	return (0);
+
+fail_ifp:
+	if_free(ifp);
+	sc->ifp = NULL;
+fail_intr:
+	bus_teardown_intr(dev, sc->res[1], sc->intr_cookie);
+	bus_release_resources(dev, xae_spec, sc->res);
+	mtx_destroy(&sc->mtx);
+	return (ENXIO);
 }
 
 static int
@@ -1292,11 +1488,13 @@ xae_detach(device_t dev)
 	if (device_is_attached(dev)) {
 		XAE_LOCK(sc);
 		xae_stop_locked(sc);
+		sc->is_attached = false;
 		XAE_UNLOCK(sc);
 		callout_drain(&sc->xae_callout);
+		if (xae_release_pool(sc) != 0)
+			return (EBUSY);
 		ether_ifdetach(ifp);
 	}
-
 	bus_generic_detach(dev);
 
 	if (ifp != NULL)

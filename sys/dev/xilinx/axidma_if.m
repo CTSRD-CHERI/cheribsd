@@ -51,3 +51,8 @@ METHOD int setup_cb {
 	axidma_cb_t		cb;
 	void			*arg;
 };
+
+METHOD void teardown_cb {
+	device_t		dev;
+	int			chan_id;
+};

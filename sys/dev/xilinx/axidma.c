@@ -132,22 +132,12 @@ axidma_reset(device_t dev, int chan_id)
 
 	AXIDMA_WR4(sc, AXI_DMACR(chan_id), DMACR_RESET);
 
-	timeout = 100;
-
-	do {
+	for (timeout = 100; timeout > 0; timeout--) {
 		if ((AXIDMA_RD4(sc, AXI_DMACR(chan_id)) & DMACR_RESET) == 0)
-			break;
-	} while (timeout--);
-
-	dprintf("timeout %d\n", timeout);
-
-	if (timeout == 0)
-		return (-1);
-
-	dprintf("%s: read control after reset: %x\n",
-	    __func__, AXIDMA_RD4(sc, AXI_DMACR(chan_id)));
-
-	return (0);
+			return (0);
+		DELAY(1);
+	}
+	return (ETIMEDOUT);
 }
 
 static struct resource *
@@ -180,6 +170,16 @@ axidma_setup_cb(device_t dev, int chan_id, void (*cb)(void *), void *arg)
 	return (error);
 }
 
+static void
+axidma_teardown_cb(device_t dev, int chan_id)
+{
+	struct axidma_softc *sc;
+
+	sc = device_get_softc(dev);
+	bus_teardown_intr(dev, sc->res[chan_id + 1], sc->ih[chan_id]);
+	sc->ih[chan_id] = NULL;
+}
+
 static device_method_t axidma_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_probe,			axidma_probe),
@@ -189,6 +189,7 @@ static device_method_t axidma_methods[] = {
 	DEVMETHOD(axidma_reset,			axidma_reset),
 	DEVMETHOD(axidma_memres,		axidma_memres),
 	DEVMETHOD(axidma_setup_cb,		axidma_setup_cb),
+	DEVMETHOD(axidma_teardown_cb,		axidma_teardown_cb),
 
 	DEVMETHOD_END
 };

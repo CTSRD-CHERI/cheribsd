@@ -74,6 +74,12 @@ struct xae_softc {
 	device_t		dma_dev;
 	struct resource		*dma_res;
 
+	vm_pointer_t		pool_va;
+	bus_addr_t		pool_pa;
+	bool			pool_tx_intr;
+	bool			pool_rx_intr;
+	bool			pool_dma_started;
+
 	int			rxbuf_align;
 	int			txbuf_align;
 
