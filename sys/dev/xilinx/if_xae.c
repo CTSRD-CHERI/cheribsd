@@ -1293,14 +1293,6 @@ xae_setup_dma(struct xae_softc *sc)
 start:
 	if (sc->pool_va != 0)
 		xae_sync_desc(sc, NULL, NULL, BUS_DMASYNC_PREWRITE);
-	if (AXIDMA_RESET(sc->dma_dev, AXIDMA_TX_CHAN) != 0) {
-		device_printf(sc->dev, "Could not reset TX channel.\n");
-		goto out;
-	}
-	if (AXIDMA_RESET(sc->dma_dev, AXIDMA_RX_CHAN) != 0) {
-		device_printf(sc->dev, "Could not reset TX channel.\n");
-		goto out;
-	}
 	if (AXIDMA_SETUP_CB(sc->dma_dev, AXIDMA_TX_CHAN, xae_intr_tx, sc)) {
 		device_printf(sc->dev, "Could not setup TX intr callback.\n");
 		goto out;
@@ -1407,6 +1399,15 @@ xae_attach(device_t dev)
 
 	device_printf(sc->dev, "Identification: %x\n", XAE_RD4(sc, XAE_IDENT));
 
+	/* Reset DMA before configuring the MAC and PHY. */
+	if (AXIDMA_RESET(sc->dma_dev, AXIDMA_TX_CHAN) != 0) {
+		device_printf(sc->dev, "Could not reset TX channel.\n");
+		goto fail_intr;
+	}
+	if (AXIDMA_RESET(sc->dma_dev, AXIDMA_RX_CHAN) != 0) {
+		device_printf(sc->dev, "Could not reset RX channel.\n");
+		goto fail_intr;
+	}
 
 	/* Enable MII clock */
 	reg = (MDIO_CLK_DIV_DEFAULT << MDIO_SETUP_CLK_DIV_S);
