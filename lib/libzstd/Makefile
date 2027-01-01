@@ -1,3 +1,6 @@
+PACKAGE=	zstd
+LIB_PACKAGE=
+
 LIB=	zstd
 SRCS=	entropy_common.c \
 	error_private.c \
@@ -45,7 +48,6 @@ CFLAGS+=	-DZSTD_DISABLE_ASM
 COMPARTMENT_POLICY=	${.CURDIR}/Compartments.json
 
 PRIVATELIB=	yes
-PACKAGE=	runtime
 
 ZSTDDIR=	${SRCTOP}/sys/contrib/zstd
 .PATH:	${ZSTDDIR}/lib/common ${ZSTDDIR}/lib/compress \
