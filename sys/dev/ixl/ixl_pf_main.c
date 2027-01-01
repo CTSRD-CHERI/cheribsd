@@ -3176,7 +3176,7 @@ ixl_handle_nvmupd_cmd(struct ixl_pf *pf, struct ifdrv *ifd)
 		device_printf(dev, "%s: ifdrv length: %zu, sizeof(struct i40e_nvm_access): %zu\n",
 		    __func__, ifd_len, nvma_size);
 		device_printf(dev, "%s: data pointer: %p\n", __func__,
-		    ifd->ifd_data);
+		    (__cheri_fromcap void *)ifd->ifd_data);
 		return (EINVAL);
 	}
 
